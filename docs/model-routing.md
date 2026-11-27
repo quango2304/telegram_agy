@@ -190,3 +190,12 @@ reply**: Argon's budget **plus** a full Hydrogen fallback after it
 (`Settings.reply_timeout_max`, 480 + 480 on prod; only the Hydrogen budget when
 routing is off). If any of them is shorter, Celery SIGKILLs the fallback, or the
 lock expires mid-run and lets a second reply race in.
+
+### Teen code and split bubbles (2026-11-27)
+
+Replies read as "an assistant" even in a casual voice because they arrive as one
+tidy paragraph. The persona now has a `KIỂU NHẮN` section: lowercase, light teen
+code (ko, đc, bít, rùi, nha, hihi…), a few exclamations, and chit-chat split into
+2–4 one-line `send_chat_message` calls, `reply_to_tg_message_id` only on the first.
+Knowledge answers and reports stay one message. Teen code is toned down when the
+group writes formally. Wording was drafted then polished with `agy`.
