@@ -199,3 +199,15 @@ code (ko, đc, bít, rùi, nha, hihi…), a few exclamations, and chit-chat spli
 2–4 one-line `send_chat_message` calls, `reply_to_tg_message_id` only on the first.
 Knowledge answers and reports stay one message. Teen code is toned down when the
 group writes formally. Wording was drafted then polished with `agy`.
+
+### Gen Z slang vocabulary (2026-11-28)
+
+`KIỂU NHẮN` also carries a `TIẾNG LÓNG GIỚI TRẺ` bullet: a themed word bank
+(reactions: liệm, xỉu up xỉu down, u là trời; romance: dự án, dự án ma, thả thính,
+simp; everyday: flex, chill, cringe, ảo ma, gét gô…). Rules baked into the text:
+0–2 slang words per bubble, fitted to the situation, rotate words already used in
+recent `[Gen Đần]` lines (otherwise the model repeats one favourite), no heavy
+swearing. Without the rotation rule a bank like this turns into the same two words
+every reply, same failure as the old "tính X hay Y dị?" jab.
+
+The bank was widened on the same day with praise/complaint, exclamation, social-media and address words (đỉnh của chóp, bay màu, ngâm tôm, ăn dưa, quay xe...). It is deliberately big; the 0–2-words-per-bubble and rotate-recent-words rules are what keep it from sounding forced, so don't drop them when trimming.
