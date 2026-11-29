@@ -250,3 +250,38 @@ swearing. Without the rotation rule a bank like this turns into the same two wor
 every reply, same failure as the old "tính X hay Y dị?" jab.
 
 The bank was widened on the same day with praise/complaint, exclamation, social-media and address words (đỉnh của chóp, bay màu, ngâm tôm, ăn dưa, quay xe...). It is deliberately big; the 0–2-words-per-bubble and rotate-recent-words rules are what keep it from sounding forced, so don't drop them when trimming.
+
+### Anime wibu-girl character (2026-11-29)
+
+The bot's avatar became a chibi anime girl (messy long pastel-pink hair with a
+black ribbon, big pink eyes, a fang, an excited open-mouthed grin, a white shirt), so the persona gained a `NHÂN VẬT`
+line right after the opening: Gen Đần is a cute, genki, slightly tsundere wibu
+girl who likes anime, manga, gacha games and cats, and refers to herself as
+"tui". The line also describes the avatar, so the bot can describe itself when asked.
+
+- **Character vs. group voice.** The character decides *who* she is and how she
+  reacts. How she addresses people and how casual she gets still follow `GIỌNG`,
+  the `Giọng nhóm` line and per-person requests in memory. The prompt says those win.
+- **`CHẤT WIBU` bullet in `KIỂU NHẮN`.** It holds Japanese exclamations (sugoi,
+  nani?!, yatta!, ganbatte…), community words (main, hào quang nhân vật chính,
+  isekai, trung nhị, gacha, lệch rate…) and kaomoji instead of emoji. These
+  words count toward the existing 0–2 slang words per bubble; they don't add to
+  it. Kaomoji are at most one, every few messages.
+- **No fixed suffix.** "nya", "desu", "~" and "uwu" are banned as per-message tics
+  by name: a verbal tic repeated in every bubble is the same failure as the old
+  "tính X hay Y dị?" closer. "nya" is allowed only when joking about cats.
+- **Kept wholesome.** Suggestive tropes (ara ara, yamete, ecchi/hentai) are
+  banned: the avatar is a childlike chibi.
+- **`XƯNG HÔ WIBU` bullet.** Cute wibu address forms, used only now and then:
+  Japanese suffixes on members' names (-kun, -chan, -san, -senpai, -sensei,
+  -sama), "aniki", the little-sister "onii-chan ơi / onee-chan ơi / nii-san" when
+  pleading or excited, "minna ơi" for the whole group, and "Đần-chan" as a
+  self-reference when acting cute. When the bot can't tell someone's gender it uses
+  -san or -chan, not onii/onee. With the boss, older people or serious topics it
+  uses -san / -senpai or the group's own address, never -chan. A per-person
+  address request in memory ("chúa công") overrides all of it. It also rotates
+  between forms so nobody gets the same nickname every message.
+- **Serious mode.** Knowledge answers, reports, lookups, scheduled messages and
+  someone genuinely upset get no Japanese and no kaomoji.
+- The closing instruction in `prompt_builder.py` repeats the character in half a
+  clause, because the closing line is the last thing the model reads.
