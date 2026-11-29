@@ -18,10 +18,12 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date, timedelta
 
 from src.shared.persona import (
     BOT_LABEL,
     LINK_FETCH_HINT,
+    MEMORY_EVENT_TTL_DAYS,
     MEMORY_SOFT_LIMIT_CHARS,
     PERSONA_PROMPT,
     SECRET_GUARD,
@@ -89,6 +91,44 @@ def _links(texts: Sequence[str]) -> list[str]:
             if url not in seen:
                 seen.append(url)
     return seen[:_MAX_LINKS]
+
+
+_EVENT_DATE_RE = re.compile(r"\[(\d{1,2})/(\d{1,2})/(\d{4})\]")
+
+
+def expired_memory_events(memory: str, today: date, ttl_days: int) -> list[str]:
+    """Dated memory events (``[dd/mm/yyyy] …``, see ``MEMORY_EVENT_TTL_DAYS``)
+    older than ``ttl_days``, as their ``[dd/mm/yyyy]`` tags. Pure; malformed
+    dates are ignored, never guessed."""
+    cutoff = today - timedelta(days=ttl_days)
+    out: list[str] = []
+    for m in _EVENT_DATE_RE.finditer(memory):
+        try:
+            d = date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+        except ValueError:
+            continue
+        if d < cutoff and m.group(0) not in out:
+            out.append(m.group(0))
+    return out
+
+
+def _memory_nudge(memory: str, today: date | None) -> str:
+    """One line under the memory block asking for a cleanup this turn, when the
+    note is over the soft budget or holds events past their TTL. Empty
+    otherwise, so a tidy note costs no extra tool call."""
+    reasons = []
+    if len(memory) > MEMORY_SOFT_LIMIT_CHARS:
+        reasons.append(f"đang {len(memory)} ký tự, VƯỢT mức {MEMORY_SOFT_LIMIT_CHARS}")
+    expired = expired_memory_events(memory, today, MEMORY_EVENT_TTL_DAYS) if today else []
+    if expired:
+        reasons.append(f"có sự kiện đã quá {MEMORY_EVENT_TTL_DAYS} ngày ({', '.join(expired[:6])})")
+    if not reasons:
+        return ""
+    return (
+        f"\n(Ghi nhớ {'; '.join(reasons)} — lượt này gọi `update_memory` gửi bản đã "
+        "dọn theo CÁCH GHI MEMORY: xoá sự kiện quá hạn, gộp ý trùng, còn lời dặn của "
+        "mọi người thì giữ nguyên.)"
+    )
 
 
 def _strip_handle(text: str, bot_username: str) -> str:
@@ -215,19 +255,14 @@ def build_prompt(
     pending: Sequence[PendingTrigger] | None = None,
     attachments: Sequence[PromptAttachment] | None = None,
     time_budget_s: int = 480,
+    today: date | None = None,
 ) -> str:
     mem_text = (memory or "").strip() or "(chưa có gì)"
     # The soft limit alone was not enough: prod memory sat at 3167 chars full of
     # finished events, and a stale "đang rủ đi cầu lông" line became an invented
-    # badminton plan (2026-11-27). Over the limit, ask for the cleanup now.
-    mem_len = len((memory or "").strip())
-    mem_nudge = (
-        f"\n(Ghi nhớ đang {mem_len} ký tự, VƯỢT mức {MEMORY_SOFT_LIMIT_CHARS} — lượt này "
-        "gọi `update_memory` gửi bản đã dọn gọn: bỏ hẳn chuyện đã qua, gộp ý trùng, "
-        "còn lời dặn của mọi người thì giữ nguyên.)"
-        if mem_len > MEMORY_SOFT_LIMIT_CHARS
-        else ""
-    )
+    # badminton plan (2026-11-27). Over the limit, or holding expired dated
+    # events, the prompt asks for the cleanup now. ``today`` is the local date.
+    mem_nudge = _memory_nudge((memory or "").strip(), today)
     pending = list(pending or [])
     attach_block = _fmt_attachments(attachments or [], bot_username, truncate_chars)
     attach_section = f"{attach_block}\n\n" if attach_block else ""

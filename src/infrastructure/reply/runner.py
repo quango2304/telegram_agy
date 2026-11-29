@@ -46,7 +46,7 @@ from src.infrastructure.agy.prompt_builder import (
 from src.infrastructure.config import Settings, get_settings
 from src.infrastructure.db.engine import build_engine, build_session_factory
 from src.infrastructure.db.uow import SqlAlchemyUnitOfWork
-from src.infrastructure.schedule.cron import to_local_str
+from src.infrastructure.schedule.cron import LOCAL_TZ, to_local_str
 from src.infrastructure.telegram.sender import TelegramSender
 from src.shared.logger import get_logger
 from src.shared.persona import BOT_LABEL
@@ -581,6 +581,7 @@ async def _run_reply(
             pending=pending,
             attachments=attachments,
             time_budget_s=settings.agy_timeout_seconds,
+            today=datetime.now(LOCAL_TZ).date(),
         )
 
         n_pending = len(pending) if pending else 0

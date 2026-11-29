@@ -42,7 +42,7 @@ from src.infrastructure.schedule.cron import (
 from src.infrastructure.telegram.sender import TelegramSender
 from src.shared.chunking import split_message
 from src.shared.logger import get_logger
-from src.shared.persona import BOT_LABEL
+from src.shared.persona import BOT_LABEL, MEMORY_SOFT_LIMIT_CHARS
 
 logger = get_logger(__name__)
 
@@ -373,6 +373,9 @@ async def update_memory(session_key: str, memory: str) -> str:
     việc đang làm...). Nội dung sẽ GHI ĐÈ toàn bộ ghi nhớ cũ, nên hãy gửi bản
     đầy đủ đã gộp.
 
+    Ghi theo CÁCH GHI MEMORY trong prompt: mỗi người một dòng, lời dặn không
+    kèm ngày, sự kiện thì có `[dd/mm/yyyy]` ở trước.
+
     Args:
         session_key: khoá phiên được cung cấp trong prompt. Bắt buộc.
         memory: toàn bộ nội dung ghi nhớ mới.
@@ -384,9 +387,21 @@ async def update_memory(session_key: str, memory: str) -> str:
         thread = await uow.threads.get_by_id(thread_id)
         if thread is None:
             raise ToolError("Không tìm thấy cuộc trò chuyện cho phiên này.")
-        await uow.memories.upsert(thread.chat_id, memory.strip()[:8000])
+        stored = memory.strip()[:8000]
+        await uow.memories.upsert(thread.chat_id, stored)
         await uow.commit()
-    logger.info("memory updated", extra={"chat_id": thread.chat_id})
+        chat_id = thread.chat_id
+    # Saved: nothing below may raise (a raised error reads as a failed call).
+    with contextlib.suppress(Exception):
+        logger.info("memory updated chat_id=%s chars=%s", chat_id, len(stored))
+    if len(stored) > MEMORY_SOFT_LIMIT_CHARS:
+        # Said in the same turn, so the model can resend a tighter version now
+        # instead of the next run paying for the bloat (and nudging) again.
+        return (
+            f"Đã lưu, nhưng ghi nhớ đang {len(stored)} ký tự, VƯỢT mức "
+            f"{MEMORY_SOFT_LIMIT_CHARS}. Gọi lại `update_memory` ngay lượt này với bản "
+            "gọn hơn: xoá sự kiện cũ, gộp ý trùng, giữ nguyên lời dặn."
+        )
     return "Đã lưu ghi nhớ."
 
 

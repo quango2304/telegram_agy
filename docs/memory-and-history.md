@@ -80,6 +80,53 @@ fact in it should not be dragged into replies on unrelated topics. Without that,
 one salty line (someone's losing stock) became the punchline of every reply in
 the chat — see [model-routing.md](model-routing.md#persona-across-models).
 
+### Format: dated events, undated rules
+
+The prompt's `CÁCH GHI MEMORY` block sets one shape for every note:
+
+```
+- Giọng nhóm: …
+- Tuan Ba (@Tuanzba, "cụ Bá"): thích ĐTCL, Fable; [27/11/2026] mới bị kick khỏi cty, đang tìm việc
+- Bác Hiệp (@hieph): phải gọi là "bác Hiệp"
+- Nhóm: [29/11/2026] sharing Vibe Stack 20h30
+```
+
+- **One line per person**, with short items separated by `;`. A `- Nhóm:` line
+  holds anything that belongs to the whole chat.
+- **Standing facts and requests** carry no date: how to address someone, bans,
+  tastes, job. They stay until they stop being true, and a cleanup must keep
+  them at full strength.
+- **Events** carry `[dd/mm/yyyy]` right before the item: when it happened, or
+  when it will happen. This covers news about someone, a kèo, a plan, or work in
+  progress.
+
+Events older than `MEMORY_EVENT_TTL_DAYS` (14, `src/shared/persona.py`) are
+deleted. One that still matters long-term ("đổi công ty") is rewritten as a
+standing fact without its date. A kèo past its date goes, and is not turned into
+"hay rủ…". The point of the date is that cleanup has something to go on. An
+undated "Nhóm đang rủ đi đánh cầu lông" sat in prod memory for weeks and came
+back as an invented kèo.
+
+Two code-side checks back the prompt up:
+
+- `build_prompt` adds a nudge under the memory block when the note is over 3000
+  characters **or** holds a dated event past the TTL. The nudge names the
+  expired tags, e.g. `có sự kiện đã quá 14 ngày ([02/11/2026], …)`. The date
+  scan is `expired_memory_events` in `prompt_builder.py`. It is pure, and it
+  ignores malformed dates rather than guessing. A tidy note gets no nudge and
+  costs no extra tool call.
+- `update_memory` still saves an over-budget note, but its reply says
+  `Đã lưu, nhưng ghi nhớ đang N ký tự, VƯỢT mức 3000…`. The model can then
+  resend a tighter version in the same turn.
+
+Tested on Hydrogen with the prod note:
+
+- A new "mới bị kick rồi ae" was stored as `[27/11/2026] …`, and the existing
+  events gained dates.
+- Three planted events from early November were deleted, and one from five days
+  earlier was kept.
+- In both runs every standing instruction survived word for word.
+
 ### The `Giọng nhóm` line
 
 The first line of each chat's memory is `- Giọng nhóm: …` — one or two sentences

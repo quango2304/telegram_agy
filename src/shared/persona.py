@@ -134,6 +134,15 @@ MEMORY_SOFT_LIMIT_CHARS = 3000
 # about members, which the busiest prod group already fills to ~2500.
 STYLE_LINE_MAX_CHARS = 200
 
+# Memory lines come in two kinds. Standing facts and requests (how to address
+# someone, bans, tastes, job) carry no date and live until they stop being true.
+# Events (something that happened, a kèo, a plan, news about someone) carry the
+# date they happened or will happen, `[dd/mm/yyyy]`, so the cleanup has
+# something to go on: an event dated more than this many days ago is flagged by
+# prompt_builder for deletion. Undated events are what let "Nhóm đang rủ đi đánh
+# cầu lông" sit in prod memory for weeks and come back as an invented kèo.
+MEMORY_EVENT_TTL_DAYS = 14
+
 
 def tool_usage_guide(
     *,
@@ -168,14 +177,22 @@ def tool_usage_guide(
         "vì lúc đó bạn quên rồi.\n"
         "Tool này GHI ĐÈ toàn bộ memory cũ, không nối thêm — nên phải gửi BẢN ĐẦY "
         "ĐỦ đã gộp: lấy memory hiện có ở dưới, thêm cái mới vào, rồi gửi cả cục.\n"
-        f"Giữ memory GỌN, dưới {MEMORY_SOFT_LIMIT_CHARS} ký tự. Sắp chạm mức đó "
-        "thì tự dọn: gộp ý trùng, tóm tắt ngắn lại, bỏ những thứ đã cũ / không "
-        "còn đúng / không còn quan trọng. Memory là sổ tay tinh gọn, không phải "
-        "nhật ký chép tất. Chuyện có ngày (kèo, lịch hẹn, buổi sharing, kết quả "
-        "giải đấu...) mà ngày đó đã qua thì xoá hẳn; dòng kiểu 'đang rủ / đang "
-        "tính' đã cũ thì bỏ hẳn, đừng viết lại thành 'hay rủ...'. Còn LỜI DẶN (cách "
-        "xưng hô, điều cấm, yêu cầu riêng của ai đó) thì lúc dọn phải giữ nguyên ý "
-        "và độ gắt, không được nới hay rút bớt.\n"
+        "CÁCH GHI MEMORY (sổ tay tinh gọn, không phải nhật ký chép tất):\n"
+        "- Dòng đầu là `- Giọng nhóm: ...` (xem dưới). Sau đó MỖI NGƯỜI MỘT DÒNG "
+        "`- Tên (@username): ...`, các ý ngắn cách nhau bằng `;`, viết kiểu ghi chú "
+        "chứ không kể lể. Chuyện chung của cả nhóm thì một dòng `- Nhóm: ...`.\n"
+        "- LỜI DẶN và thông tin lâu dài (cách xưng hô, điều cấm, sở thích, nghề, "
+        "quy ước riêng) thì ghi KHÔNG kèm ngày. Lúc dọn phải giữ nguyên ý và độ "
+        "gắt của lời dặn, không được nới hay rút bớt.\n"
+        "- SỰ KIỆN (chuyện vừa xảy ra, tin về ai đó, kèo, lịch hẹn, việc đang làm "
+        "dở) thì đặt NGÀY ngay trước ý đó, dạng `[dd/mm/yyyy]`: ngày nó xảy ra, "
+        "hoặc ngày nó sẽ diễn ra. Vd `[27/11/2026] bị cho nghỉ, cty giữ tới tháng 2`.\n"
+        f"- DỌN: sự kiện đã qua hơn {MEMORY_EVENT_TTL_DAYS} ngày thì xoá hẳn. Nếu nó "
+        "còn đáng nhớ lâu (vd đã đổi công ty) thì viết lại thành thông tin lâu dài, "
+        "bỏ ngày. Kèo / lịch hẹn qua ngày rồi thì xoá luôn, đừng viết lại thành "
+        "'hay rủ...'. Sự kiện cũ chưa có ngày thì xoá, hoặc thêm ngày nếu lịch sử "
+        "chat cho biết. Gộp ý trùng.\n"
+        f"- Giữ cả memory dưới {MEMORY_SOFT_LIMIT_CHARS} ký tự.\n"
         "Memory là để HIỂU người trong nhóm, không phải kho joke: đừng lôi một "
         "chuyện trong đó ra khịa ở mọi câu trả lời, nhất là khi người ta đang hỏi "
         "chuyện chẳng liên quan.\n"
