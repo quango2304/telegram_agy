@@ -85,6 +85,15 @@ class Settings:
     # Emoji reacted onto a trigger message while the run is in flight ("seen").
     # Empty disables. Must be a reaction Telegram allows for bots.
     reaction_ack: str = "👀"
+    # Swapped in for the ack when a run fails (silent, or died after a "chờ tí"),
+    # so the chat can tell "gave up" from "still working". Empty keeps the ack.
+    # Same rule: Telegram's bot reaction list has 😴 but no 💤.
+    reaction_failed: str = "😴"
+
+    # A trigger left unanswered longer than this (its run failed) is skipped
+    # instead of being answered by the next run hours later. Floored at
+    # reply_timeout_max + 300s, the longest a live trigger can wait on the lock.
+    trigger_max_age_seconds: int = 1800
 
     # Shared dir (a named volume mounted in both worker and mcp) where agy drops
     # files it wants sent; send_chat_file only accepts paths under here.
@@ -103,6 +112,13 @@ class Settings:
         if not self.openrouter_api_key or self.agy_model_complex == self.agy_model:
             return self.agy_timeout_seconds
         return self.agy_timeout_seconds_complex + self.agy_timeout_seconds
+
+    @property
+    def trigger_max_age_effective(self) -> int:
+        """``trigger_max_age_seconds``, but never shorter than a live trigger can
+        legitimately wait: one full reply on the lock (reply_timeout_max) plus
+        the lock-wait slack in tasks.py (+240s), rounded up."""
+        return max(self.trigger_max_age_seconds, self.reply_timeout_max + 300)
 
 
 @lru_cache
@@ -150,6 +166,8 @@ def get_settings() -> Settings:
         media_max_download_mb=_int("MEDIA_MAX_DOWNLOAD_MB", 20),
         media_context_messages=_int("MEDIA_CONTEXT_MESSAGES", 10),
         reaction_ack=_str("REACTION_ACK", "👀"),
+        reaction_failed=_str("REACTION_FAILED", "😴"),
+        trigger_max_age_seconds=_int("TRIGGER_MAX_AGE_MINUTES", 30) * 60,
         log_level=_str("LOG_LEVEL", "INFO"),
         log_format=_str("LOG_FORMAT", "plain"),
     )

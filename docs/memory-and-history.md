@@ -110,5 +110,27 @@ The MCP tool still hard-caps at **8000** characters as a backstop, but that is a
 truncation, not a plan — if notes routinely hit it, the curation instruction is
 not working and should be tightened.
 
+The instruction alone did not hold. By 2026-11-27 the prod group's note was at
+3167 characters, full of finished events (World Championship scores, a sharing
+session held on 01/11, a cancelled kèo). One stale line, "Nhóm đang rủ đi đánh
+cầu lông ở trường Trương Quyền", turned into an invented "tối nay 19h30 kèo cầu
+lông trường Trương Quyền" when Toản said "m lên kèo luôn đi". Two changes
+followed:
+
+- The memory rules now say to delete dated events (kèo, lịch hẹn, sharing,
+  tournament results) once their date has passed, and to drop old
+  "đang rủ / đang tính" lines.
+- When the stored note is **over** the soft budget, `build_prompt` adds a line
+  under it: "(Ghi nhớ đang N ký tự, VƯỢT mức 3000 — lượt này gọi
+  `update_memory` gửi bản đã dọn gọn…)". That run then rewrites it.
+
+A rewrite can also lose things. In an early test, the model turned the
+badminton line into "hay rủ đánh cầu lông" instead of deleting it, and softened
+"nghiêm cấm cà khịa sếp" into a list of banned topics. So both the rule and the
+nudge now say: delete past events outright, don't rephrase them, and keep every
+standing instruction (address forms, bans, personal requests) at full strength.
+With that wording, Hydrogen rewrites of the prod note came out at about 1900
+characters, with the badminton line gone and the Toản ban kept word for word.
+
 > Changing the soft budget is a prompt change: re-test that the model still
 > merges rather than replaces, since those two behaviours are easy to confuse.

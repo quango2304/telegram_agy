@@ -15,10 +15,18 @@ name of who it replied to. See ``HistoryLine``.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from src.shared.persona import BOT_LABEL, PERSONA_PROMPT, SECRET_GUARD, tool_usage_guide
+from src.shared.persona import (
+    BOT_LABEL,
+    LINK_FETCH_HINT,
+    MEMORY_SOFT_LIMIT_CHARS,
+    PERSONA_PROMPT,
+    SECRET_GUARD,
+    tool_usage_guide,
+)
 
 
 @dataclass(frozen=True)
@@ -63,6 +71,24 @@ class PromptAttachment:
     is_image: bool = True
     original_name: str | None = None
     missing: bool = False
+
+
+_URL_RE = re.compile(r"https?://[^\s<>\"')]+")
+# Links named in the closing instruction, per run. A pasted article is the most
+# common "what about this" ask, and the general ĐỌC LINK rule alone did not stop
+# the model from feeding the URL or its title to search_web (2026-11-21: two
+# searches of 102s and 238s, then a timeout).
+_MAX_LINKS = 3
+
+
+def _links(texts: Sequence[str]) -> list[str]:
+    seen: list[str] = []
+    for text in texts:
+        for url in _URL_RE.findall(text):
+            url = url.rstrip(".,;:!?")
+            if url not in seen:
+                seen.append(url)
+    return seen[:_MAX_LINKS]
 
 
 def _strip_handle(text: str, bot_username: str) -> str:
@@ -188,13 +214,28 @@ def build_prompt(
     scheduled: bool = False,
     pending: Sequence[PendingTrigger] | None = None,
     attachments: Sequence[PromptAttachment] | None = None,
+    time_budget_s: int = 480,
 ) -> str:
     mem_text = (memory or "").strip() or "(chưa có gì)"
+    # The soft limit alone was not enough: prod memory sat at 3167 chars full of
+    # finished events, and a stale "đang rủ đi cầu lông" line became an invented
+    # badminton plan (2026-11-27). Over the limit, ask for the cleanup now.
+    mem_len = len((memory or "").strip())
+    mem_nudge = (
+        f"\n(Ghi nhớ đang {mem_len} ký tự, VƯỢT mức {MEMORY_SOFT_LIMIT_CHARS} — lượt này "
+        "gọi `update_memory` gửi bản đã dọn gọn: bỏ hẳn chuyện đã qua, gộp ý trùng, "
+        "còn lời dặn của mọi người thì giữ nguyên.)"
+        if mem_len > MEMORY_SOFT_LIMIT_CHARS
+        else ""
+    )
     pending = list(pending or [])
     attach_block = _fmt_attachments(attachments or [], bot_username, truncate_chars)
     attach_section = f"{attach_block}\n\n" if attach_block else ""
     tools_block = tool_usage_guide(
-        composio=extra_tools, history_limit=context_limit, mcp_prompts=mcp_prompts
+        composio=extra_tools,
+        history_limit=context_limit,
+        mcp_prompts=mcp_prompts,
+        time_budget_s=time_budget_s,
     )
     rendered = [_fmt_line(h, bot_username, truncate_chars) for h in history]
     trigger_body = _strip_handle(trigger_text, bot_username)
@@ -240,6 +281,18 @@ def build_prompt(
             f'"{trigger_body}"'
         )
 
+    links = [] if scheduled else _links([p.text for p in pending] or [trigger_text])
+    if links:
+        closing += (
+            "\n\nTin trên có LINK: "
+            + " ".join(links)
+            + "\nNếu câu hỏi dính tới nội dung link thì NGAY BƯỚC ĐẦU đọc link đó: "
+            + LINK_FETCH_HINT
+            + " Đọc xong mới trả lời, đừng đem link hay tiêu đề của nó đi `search_web`. "
+            "Đọc không được (lỗi, trang bắt đăng nhập) mới tìm cách khác. Link chỉ đi "
+            "kèm việc khác (đặt lịch, nhắc, lưu lại...) thì khỏi đọc."
+        )
+
     pace_block = (
         # Scheduled runs have no audience waiting, so the placeholder is dropped
         # and forbidden; see the `scheduled` closing above.
@@ -277,7 +330,7 @@ def build_prompt(
             "Người ta nhờ việc cụ thể (tìm file, tra cứu, gửi file, đặt lịch...) thì "
             "LÀM cho xong đã — đừng né việc để đi tán dóc.\n\n"
             f"{attach_section}"
-            f"Ghi nhớ hiện tại về nhóm này:\n{mem}\n\n"
+            f"Ghi nhớ hiện tại về nhóm này:\n{mem}{mem_nudge}\n\n"
             f"Lịch sử chat gần đây (cũ → mới):\n{history_block}\n\n"
             f"{closing}\n\n"
             "Nhắn như một người trong nhóm: giọng giống tin của người thật ở trên (teen code "

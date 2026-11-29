@@ -84,7 +84,7 @@ Tested on agy 1.3.3:
 - A server that **hangs** blocks the whole run until the print timeout. That
   means a URL that accepts the connection and never answers, or a command that
   never speaks MCP. Every reply then fails, and since failed runs are silent
-  ([replies.md](replies.md)), the chat just sees 👀 forever.
+  ([replies.md](replies.md)), the chat just sees 😴.
 
 The check only runs at start. **A server that starts hanging later still breaks
 every reply until the worker restarts.** If replies suddenly all time out, look

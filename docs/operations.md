@@ -89,6 +89,7 @@ code.
 | `agy failed after sending; thread left hanging` | something (usually "chờ tí") went out, then the run failed |
 | `agy called no send tool` / `agy failed; thread left silent` | run finished but the thread stayed silent |
 | `trigger already covered` | a sibling task correctly no-op'd after batching |
+| `stale triggers skipped thread_id=… tg_ids=[…] max_age=Ns` | unanswered triggers older than `TRIGGER_MAX_AGE_MINUTES` were dropped from the batch instead of being answered late ([replies.md](replies.md#stale-triggers-are-dropped)). They carry a 😴 from the run that failed on them |
 | `cleanup done … messages_deleted=N` | hourly retention sweep |
 | `mcp server ok name=… kind=remote\|local target=… tools=N took=Xs` | worker start: an external MCP server passed its check and is registered. `target=` is the host (never the full URL) or the command. |
 | `mcp server SKIPPED name=… reason=…` | worker start: a server failed its check (`no answer within Ns`, `ConnectError`, a 401…). Local servers also include the tail of their stderr. |
@@ -105,7 +106,9 @@ while debugging, lower them locally; never on prod.
 
 Every run ends in exactly one of `reply sent`, `agy failed after sending`,
 `agy failed; thread left silent` or `agy called no send tool`, and the
-`agy run finished` line just before it says why:
+`agy run finished` line just before it says why. In the chat, the last three show
+as a 😴 on the trigger (`REACTION_FAILED`). A 👀 that stays means the run is still
+going, or the worker died mid-run.
 
 | `outcome=` | Meaning |
 |---|---|

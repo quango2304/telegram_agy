@@ -59,6 +59,8 @@ See [media.md](media.md).
 | Key | Default | Notes |
 |---|---|---|
 | `REACTION_ACK` | 👀 | Reaction while a run is in flight. Empty disables. Must be an emoji Telegram allows bots to use. |
+| `REACTION_FAILED` | 😴 | Replaces the ack when a run fails, so the chat can tell "gave up" from "still working". Empty keeps the ack. Telegram's bot list has 😴, not 💤. |
+| `TRIGGER_MAX_AGE_MINUTES` | 30 | A trigger left unanswered longer than this (its run failed) is skipped, not answered by the next run. Never below `reply_timeout_max` + 5 min, however low it is set. See [replies.md](replies.md#stale-triggers-are-dropped). |
 | `TELEGRAM_MAX_CHARS` | 4096 | Chunking threshold for long replies. |
 | `TELEGRAM_MAX_FILE_MB` | 50 | `send_chat_file` ceiling. |
 

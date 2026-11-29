@@ -200,6 +200,45 @@ code (ko, đc, bít, rùi, nha, hihi…), a few exclamations, and chit-chat spli
 Knowledge answers and reports stay one message. Teen code is toned down when the
 group writes formally. Wording was drafted then polished with `agy`.
 
+### Language, invented details, time and links (2026-11-29)
+
+These four rules come from a review of 10 days of prod chat:
+
+- **Language.** The old rule was "reply in the other language if they wrote in
+  one". So Tình's "what about SAP" got a full English paragraph, followed by
+  "nhầm, nói tiếng Việt đi bro". The bot now always answers in Vietnamese,
+  including a short English ask. It switches only when the person really doesn't
+  speak Vietnamese or asks for another language by name.
+- **No invented details.** `KHÔNG BỊA chi tiết` bans making up times, places,
+  numbers or names that history, memory or search results don't contain,
+  especially when organising a kèo or messaging on someone's behalf. It also
+  notes that an old memory line ("đang rủ đi X") is not today's plan. See
+  [memory-and-history.md](memory-and-history.md#keeping-it-small) for the
+  invented badminton kèo.
+- **Time budget.** `THỜI GIAN` gives the model the real per-turn limit
+  (`AGY_TIMEOUT_SECONDS`, in minutes). Translating a whole chapter or summarising
+  a whole book gets a plain "a turn can't do that" plus a smaller piece of the
+  job, not "chờ tui xíu" and then a timeout. Before this rule, a "dịch thử chương
+  2" ran 51 steps, hit 480s, and the group asked "hết token rồi hả".
+- **Links.** `ĐỌC LINK` (tool block) plus a line in the closing instruction
+  whenever the trigger contains a URL. If the question is about the link, fetch
+  it first with `curl -sL --max-time 15 '<link>'` and strip the HTML. Don't
+  `search_web` the link or its title. If the link only rides along with another
+  ask (a reminder carrying a Meet link), leave it alone. The wording lives in
+  `LINK_FETCH_HINT` (`src/shared/persona.py`).
+  - **Why not `read_url_content`?** `agy` 1.5.18 lists it in its `init` event,
+    but no model can call it. Asked by name, Hydrogen says it has no such tool,
+    Argon uses `curl`, and Flash spends about 10 steps looking for it. Prod last
+    called it on 2026-11-03.
+  - **Why the per-trigger line?** The general rule alone was ignored: the model
+    passed the URL itself to `search_web`.
+  - **Why single quotes?** The URL comes from chat, and inside double quotes a
+    `$(…)` in it would run.
+  - **Result.** The 2026-11-21 case used to be two title searches (102s and
+    238s), six `search_history` calls, and a timeout. Now it is `curl` as the
+    first tool (under 1s) and a reply in about 60s.
+  - `search_history` is also capped at 2 calls per turn.
+
 ### Gen Z slang vocabulary (2026-11-28)
 
 `KIỂU NHẮN` also carries a `TIẾNG LÓNG GIỚI TRẺ` bullet: a themed word bank

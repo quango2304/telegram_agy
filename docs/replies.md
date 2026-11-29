@@ -40,12 +40,13 @@ A runaway guard caps a single run at **12 send/edit actions**.
 
 If `agy` fails, times out, or never calls a send tool, **the thread stays silent**.
 There is no worker-side fallback message. This is a chosen trade-off: no fake
-reassurance. The worker log says which case it was — see
+reassurance. The only signal is the reaction, which flips from 👀 to 😴
+(`REACTION_FAILED`). The worker log says which case it was — see
 [operations.md](operations.md#why-didnt-the-bot-answer).
 
 A run that **fails after already sending something** — typically "chờ tí" and
-then a timeout — is logged as a failure (`agy failed after sending`) and the 👀
-stays. Its messages **are** still marked answered: anything that reached the
+then a timeout — is logged as a failure (`agy failed after sending`) and gets
+the 😴. Its messages **are** still marked answered: anything that reached the
 chat counts, so the next trigger does not redo the request. Retrying it meant
 another "chờ tí" and, for the slow asks that cause this, usually another
 timeout. Only a run that sent **nothing** leaves its messages unanswered for the
@@ -130,16 +131,41 @@ than queueing a separate `agy` run per message:
    past those messages, so the sibling tasks queued for them become no-ops
    (`trigger already covered`).
 
+### Stale triggers are dropped
+
+A trigger whose run sent nothing stays unanswered until the next run in that
+thread, and a scheduled run does not move the mark. Before this rule, that
+"next run" could come the following day. On 2026-11-19 a question bác Hiệp asked
+at 14:32 the afternoon before (Hydrogen timed out on it) was batched into a reply
+to Toản's message, and the answer landed under Toản's message, addressed to
+Hiệp. Toản: "reply của bác Hiệp giờ nó mới tl".
+
+So any gathered trigger older than `TRIGGER_MAX_AGE_MINUTES` (default 30) is
+dropped from the batch and logged as `stale triggers skipped … tg_ids=[…]`. If
+nothing fresh is left, the task ends. The mark moves past the dropped triggers
+with the next answered run. The 😴 on them stays as the trace.
+
+The cutoff is floored at `reply_timeout_max` + 300s. That is the longest a live
+trigger can wait for the lock behind one full reply (complex model plus
+fallback), plus the lock-wait slack in `tasks.py`. A lower setting would drop
+triggers that were only queued, not abandoned.
+
 Sibling tasks that arrive while the lock is held retry every 5s, up to 120 times —
 a budget that outlasts one full run plus the lock TTL.
 
-## Acknowledgement: the 👀 reaction
+## Acknowledgement: the 👀 and 😴 reactions
 
 When a run starts, the bot reacts with `REACTION_ACK` (default 👀) on the newest
 pending trigger, and **clears it once the reply lands**.
 
-If the run fails, the reaction **stays** — it is then the only trace that the bot
-saw the message at all, given that a failed run leaves the thread silent.
+If the run fails (an error, a timeout, or no send tool called, whether or not a
+"chờ tí" went out first), the 👀 is **replaced** by `REACTION_FAILED` (default
+😴). That reaction is the only trace that the bot saw the message at all, since a
+failed run leaves the thread silent. A bare 👀 used to stay instead, and it reads
+as "still working" forever. The group took it for "hết token rồi hả".
+A bot can hold one reaction per message, so setting 😴 replaces the 👀.
+Telegram's bot reaction list has 😴 but no 💤. Set `REACTION_FAILED=` (empty) to
+keep the 👀.
 
 Setting the reaction is best-effort: a group can restrict `available_reactions`,
 and that must never fail a reply. Set `REACTION_ACK=` (empty) to disable.

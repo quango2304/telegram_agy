@@ -15,7 +15,7 @@ One `make dev` brings up the whole stack.
 | Doc | What's in it |
 |---|---|
 | [architecture.md](docs/architecture.md) | Services, the chat-thread unit, layering, stack |
-| [replies.md](docs/replies.md) | When it answers, batching, the 👀 ack, editing, why failures are silent |
+| [replies.md](docs/replies.md) | When it answers, batching, the 👀 / 😴 reactions, stale triggers, editing, why failures are silent |
 | [model-routing.md](docs/model-routing.md) | Jev picks Flash or Argon per reply, fallbacks, timeouts |
 | [media.md](docs/media.md) | Reading images, fetching sent files (and why voice notes don't work) |
 | [memory-and-history.md](docs/memory-and-history.md) | Prompt window vs retention vs chat memory, full-text search |

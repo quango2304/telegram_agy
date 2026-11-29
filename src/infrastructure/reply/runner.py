@@ -24,7 +24,7 @@ import shutil
 import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -215,6 +215,23 @@ async def _run_message_reply(
                 )
                 return
             rows = [ref]
+        # A trigger whose run failed stays "pending" until the next run, which
+        # can be the next day: on 2026-11-19 a question from the afternoon
+        # before got answered under somebody else's message. Past the cutoff
+        # it is skipped; the next answered run moves the mark past it.
+        max_age = settings.trigger_max_age_effective
+        cutoff = datetime.now(UTC) - timedelta(seconds=max_age)
+        stale = [r for r in rows if r.sent_at < cutoff]
+        rows = [r for r in rows if r.sent_at >= cutoff]
+        if stale:
+            logger.warning(
+                "stale triggers skipped thread_id=%s tg_ids=%s max_age=%ss",
+                ctx.thread_id,
+                [r.tg_message_id for r in stale],
+                max_age,
+            )
+        if not rows:
+            return
         pending = [
             PendingTrigger(tg_message_id=r.tg_message_id, name=r.from_name or "ai đó", text=r.text)
             for r in rows
@@ -563,6 +580,7 @@ async def _run_reply(
             scheduled=scheduled,
             pending=pending,
             attachments=attachments,
+            time_budget_s=settings.agy_timeout_seconds,
         )
 
         n_pending = len(pending) if pending else 0
@@ -652,9 +670,10 @@ async def _run_reply(
             )
             sent = await _sent_count(uow_factory, session_key)
 
+        failed = not result.ok or sent == 0
         if not result.ok and sent > 0:
             # The worst case for the user: typically a "chờ tí" went out and
-            # then the run died. 👀 stays as the trace of the failure, but the
+            # then the run died. The 😴 is the trace of the failure, but the
             # mark still moves (below): re-running the request on the next
             # trigger meant another "chờ tí" and, for the slow asks that cause
             # this, usually another timeout.
@@ -690,11 +709,15 @@ async def _run_reply(
                 sent,
                 result.elapsed_s,
             )
-            # The reply itself is now the acknowledgement, so drop the 👀. On a
-            # failure it deliberately stays: it is the only trace that the bot
-            # saw the message at all (the thread stays silent by design).
+            # The reply itself is now the acknowledgement, so drop the 👀.
             if reacted and ack_tg_id is not None:
                 await sender.set_reaction(ctx.chat_id, ack_tg_id, None)
+        # On a failure the reaction is the only trace that the bot saw the
+        # message at all (the thread stays silent by design). 👀 alone reads as
+        # "still working" forever — the group took it for "out of tokens" — so
+        # it is swapped for reaction_failed: "gave up".
+        if failed and reacted and ack_tg_id is not None and settings.reaction_failed:
+            await sender.set_reaction(ctx.chat_id, ack_tg_id, settings.reaction_failed)
         # Anything that reached the chat counts as answered, even if the run
         # then failed — the next trigger must not redo it. Only a run that sent
         # nothing leaves these messages for the next one to pick up.
