@@ -71,9 +71,11 @@ _RETRY_MIN_SECONDS = 60
 # Argon erroring with 0 tokens until --print-timeout). model_error: the same
 # thing caught early — the complex model runs with bail_on_error, so its first
 # output being an error kills it at once instead of after its whole budget.
+# unknown_model: agy no longer offers the complex model at all (Argon vanished
+# from the account ~2026-12-01 and every complex run went silent).
 # background_timeout is left out — that is a slow shell command, which the
 # simple model would hit too.
-_FALLBACK_ERRORS = frozenset({"quota", "print_timeout", "timeout", "model_error"})
+_FALLBACK_ERRORS = frozenset({"quota", "print_timeout", "timeout", "model_error", "unknown_model"})
 
 
 @dataclass(frozen=True)
@@ -648,10 +650,11 @@ async def _run_reply(
             sent = await _sent_count(uow_factory, session_key)
 
         # The routed complex model gave up (quota spent, its whole budget
-        # gone, or an error before any output) before anything reached the
-        # chat: answering on the default model beats a silent thread. It gets
-        # its own full budget — the Celery limits and lock are sized for
-        # complex + default (reply_timeout_max).
+        # gone, an error before any output, or agy no longer knowing the
+        # model) before anything reached the chat: answering on the default
+        # model beats a silent thread. It gets its own full budget — the
+        # Celery limits and lock are sized for complex + default
+        # (reply_timeout_max).
         # The same failure on the default model itself has nowhere to go.
         if result.error in _FALLBACK_ERRORS and sent == 0 and can_fall_back:
             logger.warning(

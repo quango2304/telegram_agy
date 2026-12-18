@@ -2,7 +2,7 @@
 
 This style was tuned on ``gemini-3.8-flash-high`` and is used with
 ``gemini-4-hydrogen-high`` (simple, since 2026-11-18) and
-``gemini-4-argon-medium`` (complex, via model routing): Vietnamese, talks like a
+``gemini-4-neon-medium`` (complex, via model routing): Vietnamese, talks like a
 member of the group (mirrors the humans in the history window plus the
 "Giọng nhóm" line in chat memory), length by question, no markdown. Jokes are
 the exception, not the default: an earlier "joke in most replies" made the bot

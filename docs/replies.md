@@ -27,7 +27,7 @@ Every message the bot can see is stored regardless of whether it triggers a repl
 
 The worker does **not** send anything to Telegram. It takes the per-thread lock,
 builds the prompt, reacts 👀, asks Jev which model to use (Hydrogen for plain chat,
-Argon for market outlook / evaluation / multi-step reasoning, see
+Neon for market outlook / evaluation / multi-step reasoning, see
 [model-routing.md](model-routing.md)), and runs `agy`; `agy` then calls the **`send_chat_message`**
 MCP tool — once, or several times for a "chờ tí… xong rồi, đây" flow (message
 path only; see [scheduled-tasks.md](scheduled-tasks.md)) — and the
@@ -64,13 +64,15 @@ after a send, because the rerun would repeat it.
 
 When the routed **complex** model gives up before anything was sent, the worker
 reruns the request once on `AGY_MODEL`, with that model's full
-`AGY_TIMEOUT_SECONDS`. Three causes trigger it:
+`AGY_TIMEOUT_SECONDS`. Four causes trigger it:
 
 - an exhausted **quota**
 - a **timeout** (`print_timeout`, or the backstop `timeout`)
 - a **`model_error`**: the complex model's first output was an error
+- an **`unknown_model`**: `agy` does not offer the complex model at all
+  (`invalid model selection`), e.g. after it was withdrawn
 
- Either error on
+Any of these on
 `AGY_MODEL` itself has nowhere to fall back to and leaves the thread silent. The
 log line is `agy falling back … reason=<error>`, and the rerun's lines carry
 `fallback=1`.
@@ -112,6 +114,16 @@ model is spent for days, so retrying it 5s later only burns another 6s and still
 leaves the thread silent. On 2026-10-11 the Claude quota ran out while Gemini
 still worked; every message Jev routed to `AGY_MODEL_COMPLEX` (all ebook asks)
 went unanswered until this existed.
+
+**The unknown-model case** was added on 2026-12-18. Argon vanished from the
+account's `agy models` list around 2026-12-01. `agy` then exited 1 within ~6s
+with `invalid model selection (--model "gemini-4-argon-medium") … not recognized
+as a known model`. That was classified `nonzero`, which does not fall back, so
+every complex run went silent: the weekday 10:00 scheduled report stopped for 2.5
+weeks before anyone looked. Like `quota`, nothing remembers it between runs, so
+each complex run loses those ~6s until `AGY_MODEL_COMPLEX` is changed. If
+`AGY_MODEL` itself is the one withdrawn, every run fails `unknown_model` and the
+bot goes quiet everywhere.
 
 Each message still tries the complex model first (≈6s lost per run while the
 quota is out); nothing remembers the exhaustion between runs.

@@ -86,6 +86,13 @@ _TRANSIENT_RE = re.compile(r"UNAVAILABLE|RESOURCE_EXHAUSTED|\(code (?:429|500|50
 # reached … Resets in 46h38m5s." Retrying the same model is pointless; checked
 # before _TRANSIENT_RE, which would also match it.
 _QUOTA_RE = re.compile(r"\bquota\b", re.IGNORECASE)
+# The --model name is not on the account's list at all: agy exits 1 within
+# seconds, before any step. Seen in prod from ~2026-12-01: gemini-4-argon-medium
+# vanished from `agy models` with no changelog entry, and every complex run died
+# as a bare "nonzero" — the scheduled 10:00 report went silent for 2.5 weeks.
+_UNKNOWN_MODEL_RE = re.compile(
+    r"invalid model selection|not recognized as a known model", re.IGNORECASE
+)
 # One stream-json line can carry a whole tool output (a file read, a web page).
 _LINE_LIMIT = 32 * 1024 * 1024
 _PARAM_LOG_CHARS = 200
@@ -109,7 +116,8 @@ class AgyResult:
     # account quota is spent — try another model, not the same one), transient
     # (upstream 5xx/429 — safe to retry if nothing was sent), model_error
     # (bail_on_error: the model failed before producing any output, so we
-    # killed the run), nonzero, no_result, unsuccessful.
+    # killed the run), unknown_model (agy does not know the --model name — the
+    # model was withdrawn or misspelt), nonzero, no_result, unsuccessful.
     error: str = ""
     elapsed_s: float = 0.0
 
@@ -389,6 +397,8 @@ class AgyClient:
             error = "timeout"
         elif _PRINT_TIMEOUT_MARKER in err_text or (not response and elapsed >= limit_s):
             error = "print_timeout"
+        elif returncode != 0 and _UNKNOWN_MODEL_RE.search(err_text):
+            error = "unknown_model"
         elif returncode != 0 and _QUOTA_RE.search(err_text):
             error = "quota"
         elif returncode != 0:
