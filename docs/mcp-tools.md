@@ -40,6 +40,14 @@ a reserved `LogRecord` field, so the *success* log threw after the file was sent
 and `agy` sent it up to four times. Post-effect code is wrapped in
 `contextlib.suppress(Exception)` for this reason. Keep it that way.
 
+The send count is committed before the message is stored, in its own
+transaction. The worker reads a count of 0 as "nothing went out" and may rerun
+the request, so a failed message insert must not take the count with it.
+
+The same applies to a long text sent in several parts. If a later part fails,
+`send_chat_message` does not raise: it reports how many parts landed and where
+the unsent text starts, so `agy` does not repeat the earlier ones.
+
 ## Other servers
 
 These are the tools of our own `memory` server. Extra servers (local `npx` / `uvx`

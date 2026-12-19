@@ -53,7 +53,4 @@ async def _run() -> None:
         run_scheduled.apply_async(args=[task_id], queue="replies")
 
     if to_enqueue or skipped:
-        logger.info(
-            "scheduled dispatch",
-            extra={"enqueued": len(to_enqueue), "skipped_late": skipped},
-        )
+        logger.info("scheduled dispatch enqueued=%s skipped_late=%s", len(to_enqueue), skipped)

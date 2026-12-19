@@ -35,12 +35,10 @@ async def _run() -> None:
             expired = await uow.sessions.purge_expired()
             await uow.commit()
         logger.info(
-            "cleanup done",
-            extra={
-                "messages_deleted": deleted,
-                "sessions_purged": expired,
-                "cutoff": cutoff.isoformat(),
-            },
+            "cleanup done messages_deleted=%s sessions_purged=%s cutoff=%s",
+            deleted,
+            expired,
+            cutoff.isoformat(),
         )
     finally:
         await engine.dispose()

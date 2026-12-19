@@ -38,7 +38,7 @@ class TelegramSender:
                 chat_id, ChatAction.TYPING, message_thread_id=topic_id or None
             )
         except Exception:
-            logger.warning("send_chat_action failed", extra={"chat_id": chat_id})
+            logger.warning("send_chat_action failed chat_id=%s", chat_id)
 
     async def set_reaction(self, chat_id: int, message_id: int, emoji: str | None) -> None:
         """React (or, with ``emoji=None``, clear our reaction). Best-effort: a

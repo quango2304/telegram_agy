@@ -126,45 +126,76 @@ async def send_chat_message(session_key: str, text: str, reply_to_tg_message_id:
 
     chunks = split_message(text, get_settings().telegram_max_chars)
     sender = _telegram()
-    sent_ids: list[int] = []
+    sent: list[tuple[int, str]] = []
+    unsent = ""
     for i, chunk in enumerate(chunks):
         try:
-            sent_ids.append(
-                await sender.send_reply(chat_id, chunk, topic_id, reply_to if i == 0 else None)
+            sent_id = await sender.send_reply(
+                chat_id, chunk, topic_id, reply_to if i == 0 else None
             )
         except Exception as exc:  # noqa: BLE001
-            logger.error("telegram send failed", extra={"thread_id": thread_id, "err": str(exc)})
-            raise ToolError(f"Gửi Telegram lỗi: {exc}") from exc
-
-    async with _uow() as uow:
-        for sent_id, chunk in zip(sent_ids, chunks, strict=True):
-            await uow.messages.add(
-                Message(
-                    thread_id=thread_id,
-                    tg_message_id=sent_id,
-                    from_user_id=None,
-                    from_username=None,
-                    from_name=None,
-                    is_bot_self=True,
-                    text=chunk,
-                    sent_at=datetime.now(UTC),
-                )
-            )
-        await uow.sessions.bump_sent_count(session_key, len(sent_ids))
-        await uow.commit()
+            logger.error("telegram send failed thread_id=%s part=%s err=%s", thread_id, i + 1, exc)
+            if not sent:
+                raise ToolError(f"Gửi Telegram lỗi: {exc}") from exc
+            # Earlier parts are already in the chat: see the post-send rule below.
+            unsent = chunk
+            break
+        sent.append((sent_id, chunk))
 
     # Everything past the actual send must be non-throwing: a raised error here
-    # makes MCP report the tool as failed and agy re-sends (see 374803b).
+    # makes MCP report the tool as failed and agy re-sends.
+    await _record_sent(session_key, thread_id, sent, actions=len(sent))
+
     with contextlib.suppress(Exception):
         logger.info(
             "chat message sent thread_id=%s parts=%s reply_to=%s ids=%s",
             thread_id,
-            len(sent_ids),
+            len(sent),
             reply_to,
-            sent_ids,
+            [sent_id for sent_id, _ in sent],
         )
-    ids = ", ".join(str(i) for i in sent_ids)
+    ids = ", ".join(str(sent_id) for sent_id, _ in sent)
+    if unsent:
+        return (
+            f"Chỉ gửi được {len(sent)}/{len(chunks)} phần (tg_message_id: {ids}). ĐỪNG gửi "
+            "lại phần đã gửi. Muốn gửi nốt thì chỉ gửi từ đoạn bắt đầu bằng: "
+            f"{unsent[:100]!r}"
+        )
     return f"Đã gửi. tg_message_id: {ids}"
+
+
+async def _record_sent(
+    session_key: str, thread_id: int, sent: list[tuple[int, str]], *, actions: int
+) -> None:
+    """Bookkeeping for something already in the chat. Never raises.
+
+    The count commits on its own, first: the worker reads ``sent == 0`` as
+    "nothing went out" and reruns the request, so it must not be lost just
+    because storing the message failed."""
+    try:
+        async with _uow() as uow:
+            await uow.sessions.bump_sent_count(session_key, actions)
+            await uow.commit()
+    except Exception:  # noqa: BLE001
+        logger.exception("post-send count failed thread_id=%s", thread_id)
+    try:
+        async with _uow() as uow:
+            for sent_id, text in sent:
+                await uow.messages.add(
+                    Message(
+                        thread_id=thread_id,
+                        tg_message_id=sent_id,
+                        from_user_id=None,
+                        from_username=None,
+                        from_name=None,
+                        is_bot_self=True,
+                        text=text,
+                        sent_at=datetime.now(UTC),
+                    )
+                )
+            await uow.commit()
+    except Exception:  # noqa: BLE001
+        logger.exception("post-send store failed thread_id=%s", thread_id)
 
 
 @mcp.tool()
@@ -332,25 +363,8 @@ async def send_chat_file(
     # post-send error that surfaced as a tool failure would make agy retry and
     # send the file again (this is exactly how the 4x-send bug happened).
     label = f"[file: {path.name}]" + (f" {caption.strip()}" if caption.strip() else "")
-    try:
-        async with _uow() as uow:
-            if sent_id is not None:
-                await uow.messages.add(
-                    Message(
-                        thread_id=thread_id,
-                        tg_message_id=sent_id,
-                        from_user_id=None,
-                        from_username=None,
-                        from_name=None,
-                        is_bot_self=True,
-                        text=label,
-                        sent_at=datetime.now(UTC),
-                    )
-                )
-            await uow.sessions.bump_sent_count(session_key, 1)
-            await uow.commit()
-    except Exception:  # noqa: BLE001
-        logger.exception("post-send bookkeeping failed", extra={"thread_id": thread_id})
+    stored = [(sent_id, label)] if sent_id is not None else []
+    await _record_sent(session_key, thread_id, stored, actions=1)
 
     _safe_unlink(path)
     with contextlib.suppress(Exception):
@@ -469,7 +483,9 @@ async def schedule_task(
         )
         await uow.commit()
         summary = _fmt_task(task)
-    logger.info("task scheduled", extra={"thread_id": thread_id, "run_at": run_at.isoformat()})
+    # Committed: a raised error here would make agy schedule it twice.
+    with contextlib.suppress(Exception):
+        logger.info("task scheduled thread_id=%s run_at=%s", thread_id, run_at.isoformat())
     return f"Đã đặt lịch. {summary}"
 
 

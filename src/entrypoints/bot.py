@@ -40,7 +40,9 @@ def main() -> None:
     logger.info("starting long-polling")
     app.run_polling(
         allowed_updates=["message", "edited_message"],
-        drop_pending_updates=True,  # a restart must not replay a backlog
+        # Keep what arrived during a restart. The worker's stale-trigger cutoff
+        # (TRIGGER_MAX_AGE_MINUTES) stops an old question being answered late.
+        drop_pending_updates=False,
     )
 
 

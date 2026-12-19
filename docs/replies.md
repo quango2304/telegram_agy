@@ -143,6 +143,13 @@ than queueing a separate `agy` run per message:
    past those messages, so the sibling tasks queued for them become no-ops
    (`trigger already covered`).
 
+### Messages sent during a restart
+
+`bot` keeps Telegram's pending updates (`drop_pending_updates=False`), so what
+people post during a deploy is stored and can still trigger a reply. Telegram
+holds updates for up to 24 hours. A backlog older than the cutoff below is stored
+but not answered.
+
 ### Stale triggers are dropped
 
 A trigger whose run sent nothing stays unanswered until the next run in that
