@@ -4,7 +4,7 @@ Every `agy` run picks one of two models first:
 
 | | Model (default) | Budget | For |
 |---|---|---|---|
-| simple | `AGY_MODEL` = `gemini-4-hydrogen-high` | `AGY_TIMEOUT_SECONDS` = 300s | casual chat, quick Q&A, lookups, translation, reminders |
+| simple | `AGY_MODEL` = `gemini-helium-high` | `AGY_TIMEOUT_SECONDS` = 300s | casual chat, quick Q&A, lookups, translation, reminders |
 | complex | `AGY_MODEL_COMPLEX` = `gemini-4-neon-medium` | `AGY_TIMEOUT_SECONDS_COMPLEX` = 480s | market outlook, evaluation / valuation, comparisons, multi-step reasoning, finding / downloading / sending a book or file |
 
 The complex model was `claude-sonnet-5-5-high` until 2026-10-14, when `agy`
@@ -27,7 +27,12 @@ below that say "Argon" record what Argon did; they were not re-measured on Neon.
 `docker compose -f docker-compose.yml exec -u agy worker agy models`. The list is
 per account and can change without an `agy` upgrade.
 
-The simple model was `gemini-3.8-flash-high` until 2026-11-18, when it moved to
+The simple model was `gemini-4-hydrogen-high` until 2026-12-19, when it moved to
+Gemini Helium (`agy models`: `gemini-helium-low|medium|high|xhigh`, no `4` in the
+name). `-high` keeps the effort level Hydrogen ran at. Notes below that say
+"Hydrogen" record what Hydrogen did; they were not re-measured on Helium.
+
+Before that it was `gemini-3.8-flash-high` until 2026-11-18, when it moved to
 Gemini 4 Hydrogen (`agy models`: `gemini-4-hydrogen-low|medium|high|xhigh`).
 `-high` keeps the effort level Flash ran at. On a one-line Vietnamese question
 it took ~10s against Flash's ~8s. Notes below that say "Flash" record what
@@ -57,7 +62,7 @@ a one-line description), and Jev's `choice` is the model to run.
   scheduled run) plus the **6 most recent history lines**, each clipped to 300
   chars. Images are shown as `[ảnh]` and are not sent. The history is there so
   follow-ups route correctly: "thế còn HPG?" after a VN-Index question goes to
-  the complex model, "thêm cái nữa" after a joke stays on Hydrogen.
+  the complex model, "thêm cái nữa" after a joke stays on Helium.
 - One pick per run. A batch of several pending triggers goes in together and
   shares one model.
 - Measured: **~0.65s**, **~$0.00002** per call (input tokens only), 9/9 on a
@@ -92,7 +97,7 @@ Two things that look right and are not:
    model `agy` knows** (`unknown_model`, withdrawn or misspelt), and nothing was
    sent yet, the run is redone once on `AGY_MODEL` with that model's full budget.
    See [replies.md](replies.md#fallback-to-the-default-model). The worst case is
-   a complex question answered by Hydrogen, never silence. Three caveats (written
+   a complex question answered by Helium, never silence. Three caveats (written
    for Argon, not re-checked on Neon):
    - The quota check matches the word "quota" in `agy`'s stderr, which has only
      been seen in Claude's message.
@@ -160,7 +165,7 @@ invisible from another topic of the same group and may be reused there.
 
 Routing **never blocks a reply**. Any router failure (no key, timeout, HTTP
 error, an answer that is not one of the two names) falls back to `AGY_MODEL` with
-its normal budget. Worst case is a complex question answered by Hydrogen, never
+its normal budget. Worst case is a complex question answered by Helium, never
 silence. The `by=` field of the `model routed` log line says which case it was.
 See [operations.md](operations.md).
 
@@ -185,7 +190,7 @@ model routed thread_id=1 model=gemini-4-neon-medium by=jev p_complex=0.99 confid
   whether a new Jev release changed things.
 - The `agy run finished` line for the same `thread_id` right after says how it
   went on that model (elapsed, tools, outcome). Complex picks that finish in a few
-  seconds with no tools, or Hydrogen picks that time out, are misroutes. (A
+  seconds with no tools, or Helium picks that time out, are misroutes. (A
   complex pick that ends `outcome=unknown_model` is not a misroute: the model is
   gone. See above.)
 
@@ -204,8 +209,8 @@ journalctl -t telegram_agy-worker-1 --since "7 days ago" --no-pager | grep "mode
 The complex model is slower and complex asks are tool-heavy (web searches,
 several steps), so it gets its own budget. The Celery soft/hard limits, the per-thread Redis lock
 TTL, the lock-wait retries and the session key's TTL are sized for the **whole
-reply**: the complex model's budget **plus** a full Hydrogen fallback after it
-(`Settings.reply_timeout_max`, 480 + 480 on prod; only the Hydrogen budget when
+reply**: the complex model's budget **plus** a full Helium fallback after it
+(`Settings.reply_timeout_max`, 480 + 480 on prod; only the Helium budget when
 routing is off). If any of them is shorter, Celery SIGKILLs the fallback, or the
 lock expires mid-run and lets a second reply race in.
 
