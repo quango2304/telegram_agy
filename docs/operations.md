@@ -38,6 +38,12 @@ produces an empty migration — then delete that file.
 
 ## Making a change take effect (dev)
 
+On prod, check that `make prod` really replaced the containers
+(`docker compose -f docker-compose.yml ps` shows a fresh uptime). On 2026-12-19
+it built a new image but left `bot`, `worker`, `beat` and `mcp` running the old
+one; `docker compose -f docker-compose.yml up -d --force-recreate --no-deps bot
+worker beat mcp` fixed it. The cause is unknown.
+
 Two traps, both of which look like "my change did nothing":
 
 - **Only `bot` and `mcp` hot-reload.** They run under `watchfiles`; `worker` and
