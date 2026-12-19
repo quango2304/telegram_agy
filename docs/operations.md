@@ -50,6 +50,19 @@ Two traps, both of which look like "my change did nothing":
 When a test result looks like the old behaviour, check these before debugging the
 code.
 
+## Upgrading `agy`
+
+`agy` lives in the image, not on the host: `Dockerfile` / `Dockerfile.dev` run the
+installer in a layer that Docker caches forever. To get a newer CLI, bump
+`ARG AGY_CLI_REFRESH` (any new value; use the date) in **both** Dockerfiles, then
+`git pull && make prod`. Check with
+`docker compose -f docker-compose.yml exec -u agy worker agy --version`.
+
+After an upgrade, re-run `agy models` the same way: the model list is per account
+and can change with the CLI (Argon disappeared this way, see
+[model-routing.md](model-routing.md)). The OAuth token is bind-mounted from the
+host, so an upgrade does not need a new sign-in.
+
 ## Troubleshooting
 
 | Symptom | Cause |

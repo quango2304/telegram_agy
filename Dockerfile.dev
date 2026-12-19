@@ -17,7 +17,7 @@ RUN apt-get update -qq \
 # The ONLY supported flag is -d <dir>. --skip-aliases / --skip-path do NOT exist.
 # install.sh always fetches the latest build, but Docker caches this layer
 # forever. Bump AGY_CLI_REFRESH to force a reinstall (`agy --version` to check).
-ARG AGY_CLI_REFRESH=2026-10-06
+ARG AGY_CLI_REFRESH=2026-12-19
 RUN echo "agy refresh $AGY_CLI_REFRESH" \
  && curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- -d /usr/local/bin \
  && agy --version
