@@ -60,6 +60,26 @@ _ERROR_TEXT = "agent executor error"
 # The conversation itself is the problem: every later turn would fail the same
 # way, so it has to be replaced. Seen when compaction failed (2026-12-31).
 _BROKEN_RE = re.compile(r"summariz|trajectory|context|token", re.IGNORECASE)
+# Our own tools, by what they mean for "has the chat been told?". Any other tool
+# is work whose result somebody is waiting for.
+_OWN_TOOL_RE = re.compile(r"\bmcp_memory_(\w+)")
+_REPORTS = {"send_chat_message", "send_chat_file", "send_chat_sticker", "send_chat_poll"}
+_NEUTRAL = {
+    "react_to_message",
+    "edit_chat_message",
+    "delete_chat_message",
+    "update_memory",
+    "list_topics",
+    "list_stickers",
+}
+_REPORT_SECONDS = 60
+_REPORT_PROMPT = (
+    "[Hệ thống nhắc, không phải tin của ai trong nhóm] Bạn vừa kết thúc lượt mà sau khi làm "
+    "việc xong chưa gửi gì vào nhóm. Chữ bạn viết ngoài tool KHÔNG ai thấy. Còn câu trả lời "
+    "hay kết quả nào chưa nhắn thì gọi `send_chat_message` gửi NGAY, đúng topic, đúng tin đang "
+    "trả lời; đừng làm lại việc, đừng nhắc tới lời nhắc này. Nếu đã nhắn đủ rồi, hoặc cố ý "
+    "không nhắn (vd lịch hẹn dặn chỉ báo khi có chuyện), thì dừng luôn, đừng gửi gì thêm."
+)
 _LOST_RE = re.compile(r"failed to read session|not found|trajectory", re.IGNORECASE)
 
 
@@ -76,6 +96,10 @@ class _Turn:
     tools: dict[str, tuple[str, float]] = field(default_factory=dict)  # still running
     used: list[str] = field(default_factory=list)
     said: str = ""  # text outside tool calls, which nobody in the chat sees
+    # Work was done, or nothing at all, since the chat was last told something.
+    unreported: bool = True
+    worked: bool = False
+    reminded: bool = False
 
 
 def classify(message: str) -> str:
@@ -421,7 +445,12 @@ class ChatAgent:
         """Until every prompt of the turn has returned. ``turn.closing`` is set
         with no ``await`` after the last check, so a steer either joins the turn
         or is refused; it can't fall in between."""
-        while open_prompts := [p for p in turn.prompts if not p.done()]:
+        while True:
+            open_prompts = [p for p in turn.prompts if not p.done()]
+            if not open_prompts:
+                if self._remind(turn):
+                    continue
+                break
             left = turn.deadline - time.monotonic()
             if left <= 0:
                 turn.closing = True
@@ -441,6 +470,24 @@ class ChatAgent:
             return "crash"
         logger.error("agent prompt failed %s detail=%s", turn.label, str(last)[:500])
         return classify(str(last))
+
+    def _remind(self, turn: _Turn) -> bool:
+        """Ask once for the answer when the turn ends without giving it. The model
+        sometimes says "để em soi", looks things up, and then writes the result as
+        plain text, which nobody sees (prod, 2026-12-31)."""
+        if turn.reminded or not turn.unreported or _ERROR_TEXT in turn.said:
+            return False
+        if turn.prompts[-1].exception() is not None:
+            return False
+        turn.reminded = True
+        try:
+            self._prompt(_REPORT_PROMPT)
+        except AcpClosed:
+            return False
+        now = time.monotonic()
+        turn.deadline = min(max(turn.deadline, now + _REPORT_SECONDS), turn.hard_deadline)
+        logger.warning("agent turn reminded to report %s text=%s", turn.label, _short(turn.said))
+        return True
 
     async def _cancel(self, open_prompts: list[asyncio.Future[dict[str, Any]]]) -> str:
         """Stop the turn but keep the conversation. agy also stops the turn's
@@ -464,7 +511,7 @@ class ChatAgent:
             error or "ok",
             elapsed,
             turn.limit_s,
-            len(turn.prompts) - 1,
+            len(turn.prompts) - 1 - turn.reminded,
             ",".join(turn.used),
             self._context,
             self._session_id,
@@ -526,12 +573,22 @@ class ChatAgent:
             call_id = str(update.get("toolCallId"))
             status = update.get("status")
             now = time.monotonic()
+            own = _OWN_TOOL_RE.search(str(update.get("title") or ""))
             if call_id not in turn.tools and kind == "tool_call":
                 title = f"{update.get('title') or 'tool'} {_short(update.get('rawInput'))}".strip()
                 turn.tools[call_id] = (title, now)
                 turn.used.append(str(update.get("title") or "tool")[:40])
+                if own is None or own[1] not in _REPORTS | _NEUTRAL:
+                    turn.unreported = turn.worked = True
             if status in ("completed", "failed") and call_id in turn.tools:
                 title, began = turn.tools.pop(call_id)
+                # agy may leave the title out of an update: go by the first one.
+                name = own[1] if (own := _OWN_TOOL_RE.search(title)) else ""
+                if name in _REPORTS or (name == "react_to_message" and not turn.worked):
+                    # A reaction alone answers "cảm ơn nha", not a search.
+                    turn.unreported = turn.unreported and status == "failed"
+                elif name not in _NEUTRAL:
+                    turn.unreported = True
                 logger.info(
                     "agent step %s %s %s took=%.1fs at=+%.0fs",
                     turn.label,

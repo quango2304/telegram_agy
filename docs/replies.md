@@ -115,6 +115,19 @@ auto-compaction limit of 30K, where the compaction itself failed
 *text* (`⚠ agent executor error: …`) and ends the turn normally, so the agent looks
 for that text.
 
+### Forgetting to report
+
+Text the model writes outside a tool reaches nobody. On 2026-12-31 it said "để em
+soi kỹ lại", ran four searches, wrote a complete answer as plain text and ended the
+turn. To the worker that looked fine, because one message had been sent.
+
+So the agent keeps track of whether anything was sent **after** the last piece of
+work. If a turn ends with work unreported, or with nothing sent at all, it asks
+once, inside the same turn, for the missing answer (`agent turn reminded to report`
+in the log). The reminder lets the model stay silent when it already said
+everything or means to, for example a schedule that only reports when something
+happens. A reaction counts as an answer only when no work was done ("cảm ơn nha").
+
 ## Silence is deliberate
 
 If a turn fails, times out, or never calls a send tool, **the thread stays silent**.
