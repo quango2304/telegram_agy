@@ -29,7 +29,7 @@ must be a `uak_` user key.
 
 ### Notes
 
-- **Use a `-medium` or `-high` model** (the default `gemini-helium-high`
+- **Use a `-medium` or `-high` model** (the default `gemini-4-hydrogen-medium`
   is fine) when Composio is on. `-low` is fast but drops multi-step tool tasks
   too often. Expect 40–180s for a
   search-download-send reply.

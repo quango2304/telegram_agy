@@ -128,6 +128,37 @@ in the log). The reminder lets the model stay silent when it already said
 everything or means to, for example a schedule that only reports when something
 happens. A reaction counts as an answer only when no work was done ("cảm ơn nha").
 
+**The cause was Helium, not our wording.** The model does mean to call the
+tool. Now and then the call comes out malformed and `agy` passes it on as plain text.
+Some of these texts still end in the rest of the call
+(`…nha sếp,toolSummary:Send Tiki rumor fact-check,topic_id:2}`). Most have no such
+trace, so for those this is the likely explanation, not a proven one. It happens on
+the long answer after a lookup, not in short chat.
+
+Measured on 2026-12-31 (`agy` 1.6.6, real prompts and tools, Telegram faked), as turns
+that ended with the answer unsent before the reminder:
+
+| Tried | Unsent |
+|---|---|
+| **Hydrogen medium, new / real conversation** (the default) | **0 of 32 / 0 of 48** |
+| Hydrogen high, new / real conversation | 0 of 32 / 0 of 48 |
+| Hydrogen low, new conversation | 0 of 32 |
+| Helium high, new conversation | 6 of 64 |
+| Helium high, copy of a real group's conversation | 30 of 168 |
+| Helium low / medium, new conversation | 8 of 32 / 7 of 32 |
+| Helium xhigh, new / real conversation | 0 of 32 / 5 of 48, about 7s slower per turn |
+| No "để em xem" message first, real conversation | 6 of 12 |
+| Explaining that the group is outside and the tool is the only way out | 4 of 24 |
+| The same, injected by an `agy` hook right after every lookup | 8 of 24 |
+| Compacting the conversation after such a turn | no lasting effect (7 of 44) |
+
+So changing the model was the fix, and more or louder instructions were not; don't
+add them again without measuring. Before changing `AGY_MODEL`, measure this first, with
+at least 40 turns per version: with 12, the unchanged bot scored anything from 0 to 4.
+
+The reminder stays as the safety net. On Helium, all 96 turns measured with it got
+their answer, for about 6s on the turns that needed it.
+
 ## Silence is deliberate
 
 If a turn fails, times out, or never calls a send tool, **the thread stays silent**.

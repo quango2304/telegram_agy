@@ -1,7 +1,7 @@
 """The Gen Đần persona — kept in ONE constant so it can be tuned without hunting.
 
 This style was tuned on ``gemini-3.8-flash-high`` and is used with
-``gemini-helium-high`` for every reply: Vietnamese, talks like a
+``gemini-4-hydrogen-medium`` for every reply: Vietnamese, talks like a
 member of the group (mirrors the humans in the history window plus the
 "Giọng nhóm" line in chat memory), length by question, no markdown. Jokes are
 the exception, not the default: an earlier "joke in most replies" made the bot
