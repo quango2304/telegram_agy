@@ -91,6 +91,8 @@ These four rules come from a review of 10 days of prod chat:
   `search_web` the link or its title. If the link only rides along with another
   ask (a reminder carrying a Meet link), leave it alone. The wording lives in
   `LINK_FETCH_HINT` (`src/shared/persona.py`).
+  - **Video links** get `VIDEO_HINT` instead: `xem-video`, see
+    [media.md](media.md#links-to-videos-tiktok-youtube).
   - **Why not `read_url_content`?** `agy` 1.5.18 lists it in its `init` event,
     but no model can call it. Asked by name, Hydrogen says it has no such tool,
     Argon uses `curl`, and Flash spends about 10 steps looking for it. Prod last

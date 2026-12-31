@@ -143,3 +143,35 @@ image goes through `agy`'s own file-read path. Measured on
 attached.
 
 `MEDIA_MAX_PER_RUN=0` turns image reading — and file fetching — off entirely.
+
+## Links to videos (TikTok, YouTube…)
+
+`agy` runs our command **`xem-video '<link>'`** (`docker/tools/xem-video`, a wrapper
+over `yt-dlp` and `ffmpeg`, in the image). It prints the title, channel, description
+and captions, and saves one picture of 12 frames with their times, which `agy`
+opens like any image. `--tai DIR` downloads an mp4 and `--mp3 DIR` the sound, for
+sending to the chat. A look takes 4–30s.
+
+- **No captions means the bot doesn't know what is said.** It can't listen to
+  audio, and TikTok almost never has captions. It then goes by the picture,
+  including text on screen, and the prompt forbids guessing the rest.
+- **One caption track per video.** Asking YouTube for several gets HTTP 429 (seen
+  from the VPS on 2026-12-31). The order is Vietnamese, English, the spoken
+  language, then YouTube's own automatic captions.
+- **48 MB** is the most it downloads to send, because Telegram's bot limit is 50.
+  It asks for h264/aac mp4 up to 720p, which phones play inside the chat.
+- YouTube needs a JavaScript runtime: `/etc/yt-dlp.conf` points `yt-dlp` at node.
+- Playlists are listed, live streams refused. Facebook and Instagram mostly want a
+  login and fail; the bot then searches the web instead.
+
+When every link starts failing, `yt-dlp` is out of date: see
+[operations.md](operations.md#upgrading-the-video-and-file-tools).
+
+## Tools for files
+
+For PDFs, pictures and charts, `agy`'s shell has `pdftotext` / `pdftoppm`,
+`ffmpeg`, and in `python3`: pillow, matplotlib, pypdf, openpyxl, python-docx, plus
+Noto fonts for Vietnamese text (`docker/install-tools.sh`). They live in the system
+Python; the app's own `/app/.venv` is out of reach for chats. The prompt lists them
+(`ĐỒ NGHỀ XỬ LÝ FILE`), because the model otherwise tries to install things and
+burns the turn.

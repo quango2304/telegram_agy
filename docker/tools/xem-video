@@ -1,0 +1,186 @@
+#!/usr/local/bin/python3
+"""See or fetch a video from a link (TikTok, YouTube, and what else yt-dlp reads).
+
+  xem-video '<link>'               what it is: title, description, captions, and one
+                                   picture of 12 frames saved in the current directory
+  xem-video '<link>' --tai DIR     download it as an mp4 Telegram can play, into DIR
+  xem-video '<link>' --mp3 DIR     download the sound only
+
+agy calls this through its shell (persona.py, ĐỌC LINK). One command instead of
+yt-dlp flags in the prompt: each trap below cost a failed attempt by hand.
+"""
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFont
+
+FRAMES, COLUMNS, CELL = 12, 4, 360
+MAX_SEND = "48M"  # Telegram's bot upload limit is 50 MB
+MAX_LOOK = "150M"
+CAPTION_CHARS = 12_000
+FONT = "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf"
+YT = ["yt-dlp", "--no-warnings", "-q", "--no-playlist", "--socket-timeout", "15"]
+
+
+def stop(message: str) -> None:
+    print(message)
+    sys.exit(1)
+
+
+def run(args: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(args, 1, "", f"quá {timeout}s")
+
+
+def why(got: subprocess.CompletedProcess[str]) -> str:
+    return got.stderr.strip().split("; please report")[0][-300:] or "không rõ lý do"
+
+
+def clock(seconds: float) -> str:
+    m, s = divmod(int(seconds), 60)
+    h, m = divmod(m, 60)
+    return f"{h}:{m:02}:{s:02}" if h else f"{m}:{s:02}"
+
+
+def info(url: str) -> dict:
+    got = run([*YT, "-J", "--flat-playlist", "--playlist-end", "20", "--", url], 60)
+    if got.returncode or not got.stdout.strip():
+        stop(f"KHÔNG xem được link này: {why(got)}")
+    return json.loads(got.stdout)
+
+
+def captions(meta: dict, folder: Path) -> str:
+    """One track only. Asking for several gets HTTP 429 from YouTube, and most of
+    `automatic_captions` are machine translations made on request."""
+    manual = {k: v for k, v in (meta.get("subtitles") or {}).items() if k != "live_chat"}
+    auto = meta.get("automatic_captions") or {}
+    spoken = meta.get("language") or ""
+    lang, flag = None, "--write-subs"
+    for want in ("vi", "en", spoken):
+        lang = lang or next((k for k in manual if want and k.split("-")[0] == want), None)
+    lang = lang or next(iter(manual), None)
+    if lang is None:
+        flag = "--write-auto-subs"
+        lang = next((k for k in auto if k.endswith("-orig")), None)
+        lang = lang or next((k for k in (spoken, "vi", "en") if k in auto), None)
+    if lang is None:
+        return ""
+    args = [flag, "--sub-langs", lang, "--sub-format", "vtt/best", "--convert-subs", "vtt"]
+    run([*YT, "--skip-download", *args, "-o", f"{folder}/sub", "--", meta["webpage_url"]], 40)
+    files = list(folder.glob("sub*.vtt"))
+    if not files:
+        return ""
+    lines: list[str] = []
+    for line in files[0].read_text(errors="replace").splitlines():
+        line = re.sub(r"<[^>]+>", "", line).strip()
+        if not line or "-->" in line or re.match(r"(WEBVTT|Kind:|Language:|NOTE|\d+$)", line):
+            continue
+        if line not in lines[-2:]:  # rolling captions repeat each line
+            lines.append(line)
+    return " ".join(lines)
+
+
+def frames(meta: dict, folder: Path, out: Path) -> bool:
+    pick = "wv*[height>=360][ext=mp4]/w[height>=360]/wv*[height>=240]/w/wv*"
+    cmd = [*YT, "-f", pick, "--max-filesize", MAX_LOOK, "-o", f"{folder}/v.%(ext)s"]
+    run([*cmd, "--", meta["webpage_url"]], 90)
+    files = list(folder.glob("v.*"))
+    length = float(meta.get("duration") or 0)
+    if not files or not length:
+        return False
+    font = ImageFont.truetype(FONT, 22)
+    cells = []
+    for i in range(FRAMES):
+        at = length * (i + 0.5) / FRAMES
+        shot = folder / f"f{i}.jpg"
+        scale = f"scale={CELL}:{CELL * 16 // 9}:force_original_aspect_ratio=decrease"
+        cut = ["ffmpeg", "-v", "error", "-ss", f"{at:.2f}", "-i", str(files[0])]
+        run([*cut, "-frames:v", "1", "-vf", scale, "-y", str(shot)], 20)
+        if shot.exists():
+            img = Image.open(shot).convert("RGB")
+            draw = ImageDraw.Draw(img)
+            draw.text((8, 6), clock(at), "white", font, stroke_width=3, stroke_fill="black")
+            cells.append(img)
+    if not cells:
+        return False
+    w, h = max(c.width for c in cells), max(c.height for c in cells)
+    rows = -(-len(cells) // COLUMNS)
+    sheet = Image.new("RGB", (w * COLUMNS, h * rows))
+    for i, img in enumerate(cells):
+        sheet.paste(img, (i % COLUMNS * w, i // COLUMNS * h))
+    sheet.save(out, quality=85)
+    return True
+
+
+def fetch(url: str, folder: str, *, sound: bool) -> None:
+    Path(folder).mkdir(parents=True, exist_ok=True)
+    name = f"{folder}/%(title).80B.%(ext)s"
+    if sound:
+        how = ["-x", "--audio-format", "mp3", "-f", "ba[filesize<48M]/ba/b"]
+    else:
+        # h264 + aac in mp4, or phones show a black square.
+        fits = "bv*[height<=720][filesize<40M]+ba/b[height<=720][filesize<48M]"
+        how = ["-f", f"{fits}/bv*[height<=480]+ba/b[height<=480]/b"]
+        how += ["-S", "vcodec:h264,acodec:aac", "--merge-output-format", "mp4"]
+    how += ["--max-filesize", MAX_SEND, "--no-simulate"]
+    got = run([*YT, *how, "--print", "after_move:filepath", "-o", name, "--", url], 150)
+    path = got.stdout.strip().splitlines()[-1] if got.stdout.strip() else ""
+    if not path or not Path(path).exists():
+        stop(f"KHÔNG tải được (nặng quá 48 MB hoặc lỗi): {why(got)}")
+    print(f"Đã tải: {path} ({Path(path).stat().st_size / 1e6:.1f} MB)")
+
+
+def look(url: str) -> None:
+    meta = info(url)
+    if meta.get("_type") == "playlist":
+        print(f"Danh sách phát: {meta.get('title')}")
+        for e in meta.get("entries") or []:
+            print(f"- {e.get('title')} ({clock(e.get('duration') or 0)}) {e.get('url')}")
+        return
+    if meta.get("is_live"):
+        stop(f"Đang phát trực tiếp, không xem được: {meta.get('title')}")
+    print(f"Tiêu đề: {meta.get('title')}")
+    print(f"Kênh: {meta.get('uploader') or meta.get('channel')}")
+    print(f"Ngày đăng: {meta.get('upload_date')}  Dài: {clock(meta.get('duration') or 0)}")
+    print(f"Lượt xem: {meta.get('view_count')}  Thích: {meta.get('like_count')}")
+    if meta.get("description"):
+        print(f"Mô tả: {meta['description'][:1500]}")
+    with tempfile.TemporaryDirectory() as tmp:
+        text = captions(meta, Path(tmp))
+        if text:
+            print(f"Lời nói (phụ đề): {text[:CAPTION_CHARS]}")
+            if len(text) > CAPTION_CHARS:
+                print("[… phụ đề còn dài, đã cắt]")
+        else:
+            print("Lời nói: KHÔNG có phụ đề, nên không biết trong video nói gì.")
+        name = re.sub(r"\W", "", str(meta.get("id")))[:40]
+        out = Path.cwd() / f"video_{name}.jpg"
+        if frames(meta, Path(tmp), out):
+            print(f"Hình: mở file {out} ({FRAMES} khung hình theo thứ tự, có ghi giờ)")
+        else:
+            print("Hình: không lấy được khung hình.")
+
+
+def main() -> None:
+    p = argparse.ArgumentParser()
+    p.add_argument("url")
+    p.add_argument("--tai", metavar="DIR")
+    p.add_argument("--mp3", metavar="DIR")
+    a = p.parse_args()
+    if not re.match(r"https?://", a.url):
+        stop("Link phải bắt đầu bằng http:// hoặc https://")
+    if a.tai or a.mp3:
+        fetch(a.url, a.tai or a.mp3, sound=bool(a.mp3))
+    else:
+        look(a.url)
+
+
+main()

@@ -74,6 +74,16 @@ multi-turn chat too: the ACP behaviour listed in `acp.py` was checked on 1.6.6 a
 not a promise. The OAuth token is bind-mounted from the
 host, so an upgrade does not need a new sign-in.
 
+## Upgrading the video and file tools
+
+`yt-dlp` stops working whenever TikTok or YouTube change something, and it is baked
+into the image like `agy`. Bump `ARG TOOLS_REFRESH` in **both** Dockerfiles and
+deploy. To check a link from the server:
+
+```bash
+docker compose -f docker-compose.yml exec -u agy -w /tmp agent xem-video '<link>'
+```
+
 ## Resetting a chat's conversation
 
 The next turn starts a new one from the newest `SESSION_CATCHUP_LIMIT` messages. Chat

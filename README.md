@@ -21,7 +21,7 @@ One `make dev` brings up the whole stack.
 | [architecture.md](docs/architecture.md) | Services, the chat-thread unit, layering, stack |
 | [replies.md](docs/replies.md) | When it answers, one conversation per chat, joining a running turn, compaction, the 👀 / 😴 reactions, why failures are silent |
 | [persona.md](docs/persona.md) | Why the persona text says what it says |
-| [media.md](docs/media.md) | Reading images, fetching sent files (and why voice notes don't work) |
+| [media.md](docs/media.md) | Reading images, fetching sent files, video links, tools for PDFs and charts (and why voice notes don't work) |
 | [memory-and-history.md](docs/memory-and-history.md) | Conversation vs chat memory vs stored messages, full-text search |
 | [scheduled-tasks.md](docs/scheduled-tasks.md) | Reminders, one-off and cron |
 | [mcp-tools.md](docs/mcp-tools.md) | Every tool `agy` can call, and how a call finds its chat |

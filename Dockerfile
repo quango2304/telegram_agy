@@ -51,6 +51,14 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
  && node --version && npx --version && uvx --version
 
+# --- What agy's shell uses for files, pictures and videos ---
+# yt-dlp breaks whenever TikTok or YouTube change something, and Docker caches
+# this layer forever: bump TOOLS_REFRESH to get the latest one.
+ARG TOOLS_REFRESH=2026-12-31
+COPY docker/install-tools.sh /tmp/install-tools.sh
+RUN echo "tools refresh $TOOLS_REFRESH" && /tmp/install-tools.sh && rm /tmp/install-tools.sh
+COPY --chmod=755 docker/tools/xem-video /usr/local/bin/xem-video
+
 # Template user: its HOME holds the bind-mounted OAuth token, the external MCP
 # config and the Composio login, which every chat's own home gets a copy of
 # (session_pool.py). The entrypoint chowns it (native Linux keeps host uid).

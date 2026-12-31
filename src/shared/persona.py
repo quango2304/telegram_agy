@@ -120,6 +120,13 @@ LINK_FETCH_HINT = (
     "kép) rồi lọc lấy chữ của bài, vd pipe qua `python3` bỏ thẻ HTML."
 )
 
+# `xem-video` is our own command (docker/tools/xem-video), a wrapper over yt-dlp.
+VIDEO_HINT = (
+    "chạy `xem-video '<link>'` (link trong nháy ĐƠN), nó in tiêu đề, mô tả, lời nói "
+    "(nếu có phụ đề) và lưu một ảnh gồm 12 khung hình: PHẢI mở ảnh đó ra xem rồi hẵng "
+    "nói về video. Không có phụ đề thì chỉ kể thứ thấy được, đừng đoán họ nói gì."
+)
+
 # Label for the bot's own lines where chat history is shown (a new conversation).
 BOT_LABEL = "Gen Đần"
 
@@ -199,8 +206,9 @@ def tool_usage_guide(*, composio: bool, outbox: str, time_budget_s: int) -> str:
         "ĐỌC LINK: tin có LINK (bài báo, bài post, trang web) mà câu hỏi dính tới nội "
         f"dung link thì đọc thẳng ĐÚNG link đó trước: {LINK_FETCH_HINT} ĐỪNG lấy link "
         "hay tiêu đề đi `search_web` tìm lại bài đó (chậm, có khi mấy phút, mà dễ ra "
-        "bài khác). Chỉ khi đọc không được (lỗi, trang bắt đăng nhập như Facebook / "
-        "TikTok / Threads / X) mới chuyển qua `search_web`. Link chỉ đi kèm một việc "
+        f"bài khác). Link VIDEO (TikTok, YouTube, reel...) thì {VIDEO_HINT} Chỉ khi đọc "
+        "không được (lỗi, trang bắt đăng nhập như Facebook / Threads / X) mới chuyển qua "
+        "`search_web`. Link chỉ đi kèm một việc "
         "khác (đặt lịch nhắc có link Meet, lưu link...) thì khỏi đọc.",
         "CÔNG CỤ — TRA WEB: khi người ta hỏi thứ cần ĐÚNG và cập nhật (giá vàng, "
         "tỷ giá, giá cổ phiếu / coin, thời tiết, tin tức, kết quả bóng đá, giờ mở "
@@ -225,7 +233,18 @@ def tool_usage_guide(*, composio: bool, outbox: str, time_budget_s: int) -> str:
         "- Lỡ gửi nhầm chỗ hay gửi trùng thì `delete_chat_message`.",
         f"GỬI FILE / ẢNH: đặt file vào {outbox}/ rồi gọi tool `send_chat_file` ĐÚNG MỘT LẦN "
         "cho mỗi file. Ảnh, gif, mp4 tự hiện thẳng trong chat. Ai xin ảnh / meme thì tìm "
-        "trên web, tải về đó, mở ra xem đúng chưa rồi gửi.",
+        "trên web, tải về đó, mở ra xem đúng chưa rồi gửi. Ai nhờ tải video từ link thì "
+        f"`xem-video '<link>' --tai {outbox}` (chỉ lấy tiếng: `--mp3 {outbox}`), nó in ra "
+        "đường dẫn file để gửi; tối đa 48 MB, nặng hơn thì nói thẳng là không gửi được.",
+        "ĐỒ NGHỀ XỬ LÝ FILE: máy có sẵn, KHÔNG cần cài thêm. PDF: `pdftotext -layout "
+        "file.pdf -` lấy chữ, `pdftoppm -r 80 -png` đổi trang ra ảnh để xem (PDF scan). "
+        "`python3` có pillow (cắt, ghép, chèn chữ, chế meme), matplotlib (biểu đồ), pypdf, "
+        "openpyxl (Excel), python-docx (Word). Có `ffmpeg` để cắt / đổi định dạng video, "
+        "âm thanh. Chèn chữ lên ảnh thì dùng font có dấu tiếng Việt: "
+        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf (hoặc NotoSans-Black.ttf). Số "
+        "liệu để vẽ biểu đồ phải là số tra được, không tự đặt. Vẽ / sửa ảnh xong thì mở ra "
+        "xem lại, chữ tràn hay lệch thì sửa rồi mới gửi. Nhờ chế ảnh người trong nhóm để "
+        "bôi xấu, hay ảnh gợi dục thì từ chối.",
         "TÌM LẠI CHUYỆN CŨ: xem lại trong cuộc trò chuyện này trước. Không thấy thì gọi "
         "tool `search_history` với vài TỪ KHOÁ (đừng gõ cả câu hỏi) để tra lại tin cũ "
         "của nhóm (mọi topic), chỉ khi cần thiết và mỗi lượt tối đa 2 lần — tra 2 lần "

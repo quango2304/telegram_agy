@@ -25,6 +25,7 @@ from src.shared.persona import (
     MEMORY_SOFT_LIMIT_CHARS,
     PERSONA_PROMPT,
     SECRET_GUARD,
+    VIDEO_HINT,
     tool_usage_guide,
 )
 
@@ -323,15 +324,26 @@ def _fmt_job(job: ScheduledJob, bot_username: str) -> str:
     )
 
 
+_VIDEO_RE = re.compile(
+    r"https?://([\w-]+\.)*(tiktok\.com|youtube\.com|youtu\.be|fb\.watch"
+    r"|instagram\.com/reels?|facebook\.com/(reel|watch|share/[vr]))\b",
+    re.IGNORECASE,
+)
+
+
 def _links_note(texts: Sequence[str]) -> str:
     links = _links(texts)
     if not links:
         return ""
+    videos = [link for link in links if _VIDEO_RE.match(link)]
+    how = "" if len(videos) == len(links) else LINK_FETCH_HINT
+    if videos:
+        how = f"{how} Link video thì {VIDEO_HINT}".strip()
     return (
         "\n\nTin trên có LINK: "
         + " ".join(links)
         + "\nNếu câu hỏi dính tới nội dung link thì NGAY BƯỚC ĐẦU đọc link đó: "
-        + LINK_FETCH_HINT
+        + how
         + " Đọc xong mới trả lời, đừng đem link hay tiêu đề của nó đi `search_web`. "
         "Đọc không được (lỗi, trang bắt đăng nhập) mới tìm cách khác. Link chỉ đi "
         "kèm việc khác (đặt lịch, nhắc, lưu lại...) thì khỏi đọc."
