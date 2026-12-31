@@ -28,7 +28,7 @@ RUN apt-get update -qq \
 # --- agy CLI --- (linux_arm64 / linux_amd64; -d <dir> is the only supported flag)
 # install.sh always fetches the latest build, but Docker caches this layer
 # forever. Bump AGY_CLI_REFRESH to force a reinstall (`agy --version` to check).
-ARG AGY_CLI_REFRESH=2026-12-19
+ARG AGY_CLI_REFRESH=2026-12-31
 RUN echo "agy refresh $AGY_CLI_REFRESH" \
  && curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- -d /usr/local/bin \
  && agy --version
@@ -51,8 +51,9 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
  && node --version && npx --version && uvx --version
 
-# Unprivileged user that runs agy. Its HOME holds the bind-mounted OAuth token
-# and the MCP registration; the entrypoint chowns it (native Linux keeps host uid).
+# Template user: its HOME holds the bind-mounted OAuth token, the external MCP
+# config and the Composio login, which every chat's own home gets a copy of
+# (session_pool.py). The entrypoint chowns it (native Linux keeps host uid).
 RUN useradd -m -u 1001 -s /bin/bash agy \
  && mkdir -p /home/agy/.gemini/antigravity-cli /home/agy/.gemini/config \
  && chown -R agy:agy /home/agy
@@ -69,10 +70,10 @@ RUN chmod +x /usr/local/bin/entrypoint.sh
 # user. Secrets never enter the image (.env is in .dockerignore; they arrive at
 # runtime via compose `env_file`) — assert that, then lock /app to root only.
 # Every long-running service runs as root and keeps full access; `agy` runs as
-# uid 1001 with its own /tmp workdir and can read nothing here — not the source,
-# not a stray .env, not the configs.
+# one uid per chat and can read nothing here — not the source, not a stray .env,
+# not the configs.
 RUN test ! -e /app/.env || { echo "SECURITY: .env must not be baked into the image"; exit 1; }
 RUN chown -R root:root /app && chmod -R go-rwx /app
 
-# Root at runtime — the entrypoint gosu's down to `agy` per agy call.
+# Root at runtime — the agent service gosu's down to the chat's uid.
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

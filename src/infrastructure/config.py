@@ -7,6 +7,7 @@ exposes it typed. Everything downstream reads :func:`get_settings`, never
 
 from __future__ import annotations
 
+import hmac
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -35,22 +36,25 @@ class Settings:
     redis_url: str
 
     agy_model: str = "gemini-helium-high"
-    agy_timeout_seconds: int = 300
-    # Model routing: before each run, Jev (ROUTER_MODEL, OpenRouter's Decisions
-    # API — see infrastructure/agy/model_router.py) picks
-    # agy_model (plain chat / Q&A) or agy_model_complex (market outlook,
-    # evaluation, multi-step reasoning). No key = routing off, always agy_model.
-    agy_model_complex: str = "gemini-4-neon-medium"
-    # The complex model is slower and these asks are tool-heavy, so they get their own budget.
-    agy_timeout_seconds_complex: int = 480
-    openrouter_api_key: str = ""
-    router_model: str = "~typesafe/jev-latest"
-    router_timeout_seconds: int = 5
+    agy_timeout_seconds: int = 480
+    # The `agent` service (one long-lived agy per chat).
+    agent_url: str = "http://agent:8001"
+    agent_port: int = 8001
+    # Per-chat home directories: agy's conversations live here. A volume.
+    sessions_dir: str = "/sessions"
+    # Attachments on their way from the worker to the agent. A shared volume.
+    media_dir: str = "/media-in"
+    # An idle chat's agy process is stopped after this; the conversation stays
+    # on disk and the next turn resumes it (~2-3s).
+    agy_idle_seconds: int = 900
+    # Once a conversation's context reaches this many tokens, it is compacted right
+    # after the reply, while nobody is waiting (see ChatAgent._compact).
+    agy_compact_tokens: int = 100_000
     agy_binary: str = "/usr/local/bin/agy"
     agy_user: str = "agy"
     agy_mcp_url: str = "http://mcp:8000/mcp"
     # Extra MCP servers (config/mcp_servers.json). Set by docker-compose on the
-    # worker only; empty = just our own server. See docs/external-mcp-servers.md.
+    # agent only; empty = just our own server. See docs/external-mcp-servers.md.
     agy_mcp_servers_file: str = ""
 
     # Optional Composio CLI. docker/entrypoint.sh runs `composio login` with this
@@ -58,8 +62,11 @@ class Settings:
     composio_api_key: str = ""
 
     mcp_port: int = 8000
-    context_message_limit: int = 30  # prompt window — NOT retention (see below)
-    session_ttl_seconds: int = 600
+    # Most messages (all topics) handed over at once: when a conversation starts,
+    # and when a group chatted a lot since the bot's last turn.
+    session_catchup_limit: int = 200
+    # Newest messages of each thread that retention never deletes.
+    context_message_limit: int = 30
     telegram_max_chars: int = 4096
     telegram_max_file_mb: int = 50  # Bot API send_document ceiling
     agy_prompt_max_chars: int = 60_000
@@ -92,11 +99,11 @@ class Settings:
 
     # A trigger left unanswered longer than this (its run failed) is skipped
     # instead of being answered by the next run hours later. Floored at
-    # reply_timeout_max + 300s, the longest a live trigger can wait on the lock.
+    # reply_timeout_max + 300s, the longest a live trigger can wait.
     trigger_max_age_seconds: int = 1800
 
-    # Shared dir (a named volume mounted in both worker and mcp) where agy drops
-    # files it wants sent; send_chat_file only accepts paths under here.
+    # Shared dir (a named volume mounted in both agent and mcp) where agy drops
+    # files it wants sent, one subdirectory per chat (see chat_outbox).
     outbox_dir: str = "/outbox"
 
     log_level: str = "INFO"
@@ -104,21 +111,32 @@ class Settings:
 
     @property
     def reply_timeout_max(self) -> int:
-        """Longest the agy part of one reply may take end to end: with routing
-        on, a full complex-model run plus a full agy_model fallback run after
-        it (quota / timeout, see reply/runner.py). The Celery limits, the
-        thread lock TTL, the lock-wait retries and the session key TTL are all
-        sized from this — any of them shorter kills or races the fallback."""
-        if not self.openrouter_api_key or self.agy_model_complex == self.agy_model:
-            return self.agy_timeout_seconds
-        return self.agy_timeout_seconds_complex + self.agy_timeout_seconds
+        """Longest one turn may take end to end: messages steered into it can
+        stretch it to twice ``agy_timeout_seconds`` (see
+        agy/session_pool.py), plus starting agy and cancelling. The Celery
+        limits, the HTTP timeout and the run rows' TTL are sized from this."""
+        return 2 * self.agy_timeout_seconds + 180
 
     @property
     def trigger_max_age_effective(self) -> int:
-        """``trigger_max_age_seconds``, but never shorter than a live trigger can
-        legitimately wait: one full reply on the lock (reply_timeout_max) plus
-        the lock-wait slack in tasks.py (+240s), rounded up."""
+        """``trigger_max_age_seconds``, but never shorter than one full turn: a
+        trigger can legitimately wait that long when it cannot join it."""
         return max(self.trigger_max_age_seconds, self.reply_timeout_max + 300)
+
+    @property
+    def agent_token(self) -> str:
+        """Shared by worker and agent. ``agy`` runs next to the agent's port, so
+        without it any chat could start turns in another. Derived rather than
+        configured: both services already hold the bot token, agy never does."""
+        return hmac.new(self.telegram_bot_token.encode(), b"agent", "sha256").hexdigest()
+
+    def chat_uid(self, slot: int) -> int:
+        """Linux uid of a chat (``slot`` = ``chat_sessions.id``)."""
+        return 20_000 + slot
+
+    def chat_outbox(self, uid: int) -> str:
+        """Where that chat's agy drops files for ``send_chat_file``."""
+        return f"{self.outbox_dir}/{uid}"
 
 
 @lru_cache
@@ -141,12 +159,13 @@ def get_settings() -> Settings:
         celery_result_backend=_str("CELERY_RESULT_BACKEND", "redis://redis:6379/1"),
         redis_url=_str("REDIS_URL", "redis://redis:6379/2"),
         agy_model=_str("AGY_MODEL", "gemini-helium-high"),
-        agy_timeout_seconds=_int("AGY_TIMEOUT_SECONDS", 300),
-        agy_model_complex=_str("AGY_MODEL_COMPLEX", "gemini-4-neon-medium"),
-        agy_timeout_seconds_complex=_int("AGY_TIMEOUT_SECONDS_COMPLEX", 480),
-        openrouter_api_key=_str("OPENROUTER_API_KEY"),
-        router_model=_str("ROUTER_MODEL", "~typesafe/jev-latest"),
-        router_timeout_seconds=_int("ROUTER_TIMEOUT_SECONDS", 5),
+        agy_timeout_seconds=_int("AGY_TIMEOUT_SECONDS", 480),
+        agent_url=_str("AGENT_URL", "http://agent:8001").rstrip("/"),
+        agent_port=_int("AGENT_PORT", 8001),
+        sessions_dir=_str("SESSIONS_DIR", "/sessions"),
+        media_dir=_str("MEDIA_DIR", "/media-in"),
+        agy_idle_seconds=_int("AGY_IDLE_SECONDS", 900),
+        agy_compact_tokens=_int("AGY_COMPACT_TOKENS", 100_000),
         agy_binary=_str("AGY_BINARY", "/usr/local/bin/agy"),
         agy_user=_str("AGY_USER", "agy"),
         agy_mcp_url=_str("AGY_MCP_URL", "http://mcp:8000/mcp"),
@@ -154,7 +173,7 @@ def get_settings() -> Settings:
         composio_api_key=_str("COMPOSIO_API_KEY"),
         mcp_port=_int("MCP_PORT", 8000),
         context_message_limit=_int("CONTEXT_MESSAGE_LIMIT", 30),
-        session_ttl_seconds=_int("SESSION_TTL_SECONDS", 600),
+        session_catchup_limit=_int("SESSION_CATCHUP_LIMIT", 200),
         telegram_max_chars=_int("TELEGRAM_MAX_CHARS", 4096),
         telegram_max_file_mb=_int("TELEGRAM_MAX_FILE_MB", 50),
         outbox_dir=_str("OUTBOX_DIR", "/outbox"),

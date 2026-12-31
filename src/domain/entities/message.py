@@ -17,6 +17,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
@@ -29,7 +30,7 @@ class Message(Base):
     __table_args__ = (
         UniqueConstraint("thread_id", "tg_message_id", name="uq_messages_thread_tg"),
         Index("ix_messages_thread_sent_at", "thread_id", "sent_at"),
-        Index("ix_messages_thread_trigger", "thread_id", "is_trigger", "id"),
+        Index("ix_messages_unseen", "thread_id", postgresql_where=text("NOT in_session")),
         Index("ix_messages_sent_at", "sent_at"),  # retention sweep
         Index("ix_messages_tsv", "tsv", postgresql_using="gin"),
     )
@@ -45,10 +46,14 @@ class Message(Base):
     is_bot_self: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
     )
-    # Set by the delivery layer when this message is what triggered a reply run
-    # (DM, @mention, or reply to the bot). The lock-holding worker answers every
-    # unanswered trigger for the thread in one agy run; siblings then no-op.
+    # This message asks for a reply (DM, @mention, or reply to the bot). Stored
+    # with the row itself: a turn already running may pick it up right away.
     is_trigger: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    # Already handed to the chat's agy conversation. A flag per row rather than a
+    # "largest id seen": rows commit out of order, and a mark would skip one.
+    in_session: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
     )
     text: Mapped[str] = mapped_column(Text, nullable=False)

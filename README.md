@@ -5,6 +5,10 @@ and DMs, stores what it sees into PostgreSQL, and answers when it is **mentioned
 **replied to**, or **DM'd**. Replies come from the locally-authed **Antigravity CLI
 (`agy`)**, which sends them itself through an MCP server this project hosts.
 
+Each group is **one conversation that never ends**: the bot reads every topic, answers
+in the one it was tagged in, and a message sent while it is working joins the job
+instead of queueing.
+
 It reads images people post, remembers things long-term per chat, searches its own
 older history, and can schedule reminders — all as MCP tools `agy` chooses to call.
 
@@ -15,12 +19,12 @@ One `make dev` brings up the whole stack.
 | Doc | What's in it |
 |---|---|
 | [architecture.md](docs/architecture.md) | Services, the chat-thread unit, layering, stack |
-| [replies.md](docs/replies.md) | When it answers, batching, the 👀 / 😴 reactions, stale triggers, editing, why failures are silent |
-| [model-routing.md](docs/model-routing.md) | Jev picks Helium or Neon per reply, fallbacks, timeouts |
+| [replies.md](docs/replies.md) | When it answers, one conversation per chat, joining a running turn, compaction, the 👀 / 😴 reactions, why failures are silent |
+| [persona.md](docs/persona.md) | Why the persona text says what it says |
 | [media.md](docs/media.md) | Reading images, fetching sent files (and why voice notes don't work) |
-| [memory-and-history.md](docs/memory-and-history.md) | Prompt window vs retention vs chat memory, full-text search |
+| [memory-and-history.md](docs/memory-and-history.md) | Conversation vs chat memory vs stored messages, full-text search |
 | [scheduled-tasks.md](docs/scheduled-tasks.md) | Reminders, one-off and cron |
-| [mcp-tools.md](docs/mcp-tools.md) | Every tool `agy` can call, and the session-key model |
+| [mcp-tools.md](docs/mcp-tools.md) | Every tool `agy` can call, and how a call finds its chat |
 | [composio-and-files.md](docs/composio-and-files.md) | Sending files, optional Composio integration |
 | [external-mcp-servers.md](docs/external-mcp-servers.md) | Adding your own local / remote MCP servers via `config/mcp_servers.json` |
 | [configuration.md](docs/configuration.md) | Every environment variable |
@@ -35,10 +39,9 @@ Contributing or working on this with an agent? Start with [CLAUDE.md](CLAUDE.md)
 - **`agy` installed and signed in on the host.** Install it, run `agy` once, sign
   in, and confirm `agy -p "hi"` prints a reply. That writes an OAuth token to
   `~/.gemini/antigravity-cli/antigravity-oauth-token`.
-- The stack **bind-mounts that token file** into the `worker` container
-  **read-write** — `agy` rewrites it in place on refresh, so a read-only mount
-  eventually breaks auth. The token file alone is enough; `agy` bootstraps the rest
-  inside the container.
+- The stack **bind-mounts that token file** into the `agent` container, which gives
+  every chat its own copy to refresh. The token file alone is enough; `agy`
+  bootstraps the rest inside the container.
 
 `make dev` / `make prod` refuse to start with a clear message if the token is
 missing.
@@ -54,7 +57,7 @@ and `TELEGRAM_BOT_USERNAME` (without the `@`). Everything else has a working loc
 default — see [configuration.md](docs/configuration.md).
 
 ```bash
-make dev          # build + start db, redis, mcp, bot, worker, beat
+make dev          # build + start db, redis, mcp, agent, bot, worker, beat
 ```
 
 Secrets never enter git: `.env` is gitignored and the `agy` token stays on the host.
@@ -84,17 +87,15 @@ Update = `git pull && make prod` (rebuilds, recreates, re-runs migrations from t
 `docker compose -f docker-compose.yml exec …` — `db`, `redis` and `mcp` are only
 reachable inside the compose network.
 
-The entrypoint `chown`s `/home/agy` on start so the root-owned bind-mounted token is
-readable by the unprivileged `agy` user on native Linux (Docker Desktop remaps this
-automatically; a plain Linux host does not).
+The entrypoint `chown`s `/home/agy` on start, because the bind-mounted token keeps its
+host owner on native Linux (Docker Desktop remaps it).
 
-`worker` scales freely (`--scale worker=3`); **`bot` and `beat` must stay at
-exactly 1**. Costs, per-reply token numbers and the reasoning behind them are in
-[architecture.md](docs/architecture.md) and [media.md](docs/media.md).
+`worker` scales freely (`--scale worker=3`); **`agent`, `bot` and `beat` must stay at
+exactly 1**. The conversations live in the `agy_sessions` volume: `down -v` deletes them. The reasoning is in [architecture.md](docs/architecture.md).
 
 ## Before you expose this
 
 The bot is **open to anyone** and runs `agy` with `--dangerously-skip-permissions`,
-so anyone who can message it can cause commands to run inside the `worker`
+so anyone who can message it can cause commands to run inside the `agent`
 container. **The container is not a security boundary.** Read
 [security.md](docs/security.md) first.

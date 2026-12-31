@@ -1,51 +1,47 @@
 # Memory, history and search
 
-Three different mechanisms, often confused. They are deliberately decoupled.
+Four different mechanisms, often confused. They are deliberately decoupled.
 
 | Mechanism | Scope | Lifetime |
 |---|---|---|
-| Prompt window (`CONTEXT_MESSAGE_LIMIT`, default 30) | per thread | the newest N messages, rebuilt every run |
-| Retention (`MESSAGE_RETENTION_DAYS`, default 10) | per thread | how long a row survives in the database |
+| The conversation (`agy`'s own files) | per **chat** | endless; older parts shrink into a summary at `AGY_COMPACT_TOKENS` |
 | Chat memory (`update_memory`) | per **chat** | until overwritten — never auto-deleted |
+| Stored messages, `search_history` | per **chat** | `MESSAGE_RETENTION_DAYS` (default 10) |
+| Hand-over (`SESSION_CATCHUP_LIMIT`, default 200) | per **chat** | the most messages given to one turn |
 
-## The prompt window
+## What a turn shows the model
 
-Every run loads the newest `CONTEXT_MESSAGE_LIMIT` messages for the thread,
-oldest → newest, and renders them as
-`(id=tg_message_id) [time] [name (@username)] (trả lời X): text` lines:
+Each turn carries the messages posted since the last one, from every topic, oldest
+→ newest ([replies.md](replies.md#one-conversation-per-chat)):
 
-- `id` is the Telegram message id, on **every** line, not just the one named in
-  the closing instruction — `agy` can `reply_to_tg_message_id` onto any message
-  in the window, e.g. "reply to what Khoa said earlier", not only the newest
-  trigger.
-- `(@username)` shows only when Telegram gave that sender a username, and never
-  for the bot's own lines.
-- the local timestamp (`sent_at`, Asia/Ho_Chi_Minh) always shows.
-- the "trả lời X" part only appears when the message was a Telegram reply to
-  another message that is *itself inside this same fetched window* (resolved by
-  `tg_message_id`, not a separate DB lookup) — a reply to something older that
-  already scrolled out is rendered with no reply note, rather than guessed at.
+`(id=812) [30/12 21:04] [topic 405: Ebooks] [Tuan Ba (@Tuanzba)] (trả lời Hiệp, id=790): text`
 
-The whole prompt is one argv string, so it is capped at `AGY_PROMPT_MAX_CHARS`:
-oldest history lines are dropped first, then the memory block is truncated.
+- `id` is the Telegram message id. `agy` can `reply_to_tg_message_id` onto any
+  message, not only the trigger.
+- The topic label shows only in chats that have topics. Telegram sends a topic's
+  name only when it is created or renamed (and inside replies to that service
+  message), so a topic the bot never saw named shows as its number.
+- `(@username)` shows only when Telegram gave that sender a username.
+- "trả lời" carries the id even when the target is older than this turn: the
+  conversation has usually seen it.
 
-Individual messages longer than `AGY_MESSAGE_TRUNCATE_CHARS` are cut with an
-ellipsis.
+One turn's text is capped at `AGY_PROMPT_MAX_CHARS` by dropping the oldest lines,
+and says how many were left out. A message longer than `AGY_MESSAGE_TRUNCATE_CHARS`
+is cut with an ellipsis.
 
 ## Retention
 
 An hourly job deletes messages older than `MESSAGE_RETENTION_DAYS` — **except**
 each thread's newest `CONTEXT_MESSAGE_LIMIT` rows, which are kept regardless of
-age. A thread nobody has posted in for weeks still has context to answer with.
+age. They are what a new conversation starts from.
 
 It is one `DELETE … USING` with a window function covering every thread at once —
 do not loop in Python. `chat_threads` and `chat_memories` are never touched.
 
 ## Searching older messages
 
-Between the prompt window and the retention cutoff sit messages that have scrolled
-out of context but are still in the database. The **`search_history`** MCP tool
-reaches them: `agy` calls it with keywords when someone asks about something older
+Messages whose details were compacted away are still in the database until the
+retention cutoff. The **`search_history`** MCP tool reaches them: `agy` calls it with keywords when someone asks about something older
 ("hôm trước ai gửi cái link đó").
 
 - Searches the whole **chat** — every forum topic of a group — matching how memory
@@ -71,14 +67,14 @@ The tool **overwrites**; it does not append. The prompt tells `agy` to send the
 full merged note (current memory + the new fact), because sending only the new
 part would wipe everything else.
 
-The prompt also tells the model, using the real `CONTEXT_MESSAGE_LIMIT` value,
-that it only ever sees the last N messages — that is *why* writing to memory in
-the same turn matters, rather than "later".
+The instructions also tell the model that old parts of the conversation get
+compacted and lose detail — that is *why* writing to memory in the same turn
+matters, rather than "later". The current note comes with every turn.
 
 The prompt also says memory is for *understanding* people, not a joke bank: a
 fact in it should not be dragged into replies on unrelated topics. Without that,
 one salty line (someone's losing stock) became the punchline of every reply in
-the chat — see [model-routing.md](model-routing.md#persona-across-models).
+the chat — see [persona.md](persona.md).
 
 ### Format: dated events, undated rules
 
@@ -109,7 +105,7 @@ back as an invented kèo.
 
 Two code-side checks back the prompt up:
 
-- `build_prompt` adds a nudge under the memory block when the note is over 3000
+- `build_turn` adds a nudge under the memory block when the note is over 3000
   characters **or** holds a dated event past the TTL. The nudge names the
   expired tags, e.g. `có sự kiện đã quá 14 ngày ([02/11/2026], …)`. The date
   scan is `expired_memory_events` in `prompt_builder.py`. It is pure, and it
@@ -135,8 +131,8 @@ talks: how people address each other, abbreviations and slang they use, how they
 laugh, short or long messages. The persona tells the model to speak like that, so
 the bot blends into each group instead of having one voice everywhere.
 
-- The model writes it itself via `update_memory`. If the line is missing and the
-  window already has a fair number of human messages, it adds it in that turn —
+- The model writes it itself via `update_memory`. If the line is missing and it
+  has already seen a fair number of human messages, it adds it in that turn —
   the first reply in a chat after the change may make one extra tool call.
 - It is built from **human** lines only, never `[Gen Đần]` lines; copying the
   bot's own lines would just lock in whatever voice it already had.
@@ -167,7 +163,7 @@ followed:
 - The memory rules now say to delete dated events (kèo, lịch hẹn, sharing,
   tournament results) once their date has passed, and to drop old
   "đang rủ / đang tính" lines.
-- When the stored note is **over** the soft budget, `build_prompt` adds a line
+- When the stored note is **over** the soft budget, `build_turn` adds a line
   under it: "(Ghi nhớ đang N ký tự, VƯỢT mức 3000 — lượt này gọi
   `update_memory` gửi bản đã dọn gọn…)". That run then rewrites it.
 

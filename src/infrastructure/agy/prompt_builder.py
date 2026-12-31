@@ -1,16 +1,14 @@
-"""Assemble the single argv string handed to ``agy -p``.
+"""Everything the model is told, in three parts:
 
-Order: persona, session-key + memory-tool instruction, current memory, recent
-chat history (old -> new), then the message this run must answer — named
-explicitly, because rapid triggers mean the trigger is not always the last
-history line. The whole thing is one argv entry, so it is capped: oldest
-history lines are dropped first, then the memory block is truncated.
+- :func:`build_instructions` — who she is and how to work. Given to a chat's
+  conversation when it starts, and again only when the text changes.
+- :func:`build_rules` — AGENTS.md: the secret guard and the external MCP
+  servers' hints. agy re-reads it every turn.
+- :func:`build_turn` — one turn: the messages posted since the last one (every
+  topic), and which of them to answer. Also used, with ``joining=True``, for a
+  message handed to a turn that is already running.
 
-Each history line carries a local timestamp, its Telegram message id (so `agy`
-can reply-thread onto *any* line, not just the one named in the closing
-instruction), the sender's @username when Telegram gave one, and — when the
-message was a reply to another message inside the same fetched window — the
-name of who it replied to. See ``HistoryLine``.
+Pure. ``build_turn`` is capped at ``max_chars`` by dropping the oldest lines.
 """
 
 from __future__ import annotations
@@ -41,19 +39,33 @@ class HistoryLine:
     # Telegram @username, if the sender has one set. ``None`` for the bot's own
     # lines and for users without a username — never guessed.
     username: str | None = None
-    # Display name of the message this one replied to, if that target is itself
-    # within the fetched history window; ``None`` if it's not a reply, or the
-    # target scrolled out of the window (recent-N fetch, not the full thread).
+    # The message this one replies to: its id (the conversation may have seen it
+    # in an earlier turn) and, when it is among these lines too, its author.
+    reply_to_id: int | None = None
     reply_to_name: str | None = None
+    # ``topic_label()`` of the forum topic it was posted in; "" outside forums.
+    topic: str = ""
 
 
 @dataclass(frozen=True)
 class PendingTrigger:
-    """An unanswered trigger message the current run must reply to."""
+    """A message this turn must answer, in the topic it was posted in."""
 
     tg_message_id: int
     name: str
     text: str
+    topic_id: int = 0
+    topic: str = ""
+
+
+@dataclass(frozen=True)
+class ScheduledJob:
+    """A due scheduled task: work with nobody waiting for it."""
+
+    instruction: str
+    requested_by: str
+    topic_id: int = 0
+    topic: str = ""
 
 
 @dataclass(frozen=True)
@@ -81,6 +93,12 @@ _URL_RE = re.compile(r"https?://[^\s<>\"')]+")
 # the model from feeding the URL or its title to search_web (2026-11-21: two
 # searches of 102s and 238s, then a timeout).
 _MAX_LINKS = 3
+
+
+def topic_label(topic_id: int, name: str | None) -> str:
+    if topic_id == 0:
+        return "topic 0: General"
+    return f"topic {topic_id}: {name}" if name else f"topic {topic_id}"
 
 
 def _links(texts: Sequence[str]) -> list[str]:
@@ -146,15 +164,26 @@ def _fmt_line(line: HistoryLine, bot_username: str, truncate: int) -> str:
     body = _strip_handle(line.text, bot_username)
     if len(body) > truncate:
         body = body[:truncate] + "…"
-    reply_note = f" (trả lời {line.reply_to_name})" if line.reply_to_name else ""
-    return f"(id={line.tg_message_id}) [{line.sent_at_local}] [{name}{handle}]{reply_note}: {body}"
+    topic = f" [{line.topic}]" if line.topic else ""
+    reply_note = ""
+    if line.reply_to_id is not None:
+        who = f"{line.reply_to_name}, " if line.reply_to_name else ""
+        reply_note = f" (trả lời {who}id={line.reply_to_id})"
+    return (
+        f"(id={line.tg_message_id}) [{line.sent_at_local}]{topic} "
+        f"[{name}{handle}]{reply_note}: {body}"
+    )
 
 
 def _fmt_pending(p: PendingTrigger, bot_username: str, truncate: int) -> str:
     body = _strip_handle(p.text, bot_username)
     if len(body) > truncate:
         body = body[:truncate] + "…"
-    return f'- (reply_to_tg_message_id={p.tg_message_id}) {p.name or "ai đó"}: "{body}"'
+    where = f" [{p.topic}]" if p.topic else ""
+    return (
+        f"- (topic_id={p.topic_id}, reply_to_tg_message_id={p.tg_message_id}){where} "
+        f'{p.name or "ai đó"}: "{body}"'
+    )
 
 
 def _fmt_attachments(
@@ -237,154 +266,132 @@ def _fmt_images(attachments: Sequence[PromptAttachment], bot_username: str, trun
     )
 
 
-def build_prompt(
+def build_instructions(*, composio: bool, outbox: str, time_budget_s: int) -> str:
+    tools = tool_usage_guide(composio=composio, outbox=outbox, time_budget_s=time_budget_s)
+    return (
+        "(Bộ hướng dẫn này là bản MỚI NHẤT, thay cho mọi bản hướng dẫn trước đó.)\n\n"
+        f"{PERSONA_PROMPT}\n\n"
+        f"{SECRET_GUARD}\n\n"
+        "PHIÊN NÀY: đây là MỘT cuộc trò chuyện liên tục, dài mãi, cho CẢ nhóm chat này. "
+        "Nhóm có thể có nhiều topic (kênh), mỗi topic có số `topic_id`. Mỗi lượt bạn nhận "
+        "các tin MỚI từ mọi topic kể từ lượt trước, kèm mục CẦN TRẢ LỜI.\n"
+        "- CHỈ trả lời những gì ghi trong CẦN TRẢ LỜI. Mấy tin còn lại không ai gọi bạn: "
+        "đọc để biết chuyện nhóm, đừng nhảy vào trả lời.\n"
+        "- Trả lời ở ĐÚNG topic của tin đó (`topic_id` ghi sẵn). Chuyện biết được từ topic "
+        "khác thì dùng thoải mái khi nó liên quan.\n"
+        "- Đang làm dở mà có tin mới chen vào: trả lời tin mới trước nếu nhanh, rồi LÀM "
+        "TIẾP việc đang dở cho xong và báo kết quả. Tin mới bảo dừng, đổi ý hay bổ sung "
+        "cho việc đang làm thì làm theo.\n\n"
+        "CÁCH TRẢ LỜI: bạn KHÔNG nói chuyện trực tiếp với người dùng. Muốn nhắn gì vào "
+        "nhóm thì phải gọi tool `send_chat_message` với `topic_id` của tin đang trả lời. "
+        "Được gọi nhiều lần để nhắn thành nhiều tin. Chữ bạn viết ra ngoài tool sẽ KHÔNG "
+        "ai thấy, nên nếu không gọi tool thì coi như bạn im lặng.\n"
+        "Ai hỏi/nhắn gì thì reply thẳng vào tin của người đó: truyền "
+        "`reply_to_tg_message_id` = id tin nhắn của họ. Có nhiều tin cần trả lời thì trả "
+        "lời TỪNG tin, đừng gộp vào một.\n"
+        "Việc cần nhiều bước hoặc mất thời gian (tra cứu, tải file, chạy `composio`...) "
+        "thì gọi `send_chat_message` MỘT lần ngay từ đầu để báo 'ok để tui lo' rồi mới bắt "
+        "tay làm — đừng để người ta chờ im ru. Làm xong thì báo kết quả bằng MỘT TIN MỚI "
+        "(đừng sửa đè lên tin 'chờ tí' đó). Riêng việc do LỊCH HẸN tự chạy thì không ai "
+        "ngồi chờ: KHÔNG báo trước, làm xong mới nhắn kết quả.\n"
+        "Chỉ khi bạn LỠ nhắn sai (sai số liệu, sai tên, nhầm người) thì mới gọi "
+        "`edit_chat_message` để sửa lại cho đúng.\n\n"
+        f"{tools}\n\n"
+        "Người ta nhờ việc cụ thể (tìm file, tra cứu, gửi file, đặt lịch...) thì LÀM cho "
+        "xong đã — đừng né việc để đi tán dóc.\n\n"
+        "Nhắn như một người trong nhóm: giọng giống tin của người thật (teen code nhẹ, "
+        "cute, tách vài tin ngắn khi tán dóc), vẫn là nàng wibu Gen Đần (thi thoảng mới "
+        "chêm tiếng Nhật / kaomoji, không gắn đuôi cố định), dài ngắn tuỳ câu hỏi, không có "
+        "gì vui thì khỏi đùa, và đừng lặp lại kiểu mở đầu / kiểu kết / miếng khịa của mấy "
+        "tin bạn đã nhắn trước đó (nhất là kết bằng câu hỏi vặn kiểu 'tính X hay Y dị...?')."
+    )
+
+
+def build_rules(mcp_prompts: Mapping[str, str]) -> str:
+    parts = [f"# Quy tắc bắt buộc\n\n{SECRET_GUARD}"]
+    parts += [f"CÔNG CỤ MCP `{name}`: {text}" for name, text in mcp_prompts.items()]
+    return "\n\n".join(parts) + "\n"
+
+
+def _fmt_job(job: ScheduledJob, bot_username: str) -> str:
+    where = f" [{job.topic}]" if job.topic else ""
+    return (
+        f"- (topic_id={job.topic_id}){where} LỊCH HẸN tới giờ tự chạy, KHÔNG phải ai vừa "
+        f'nhắn. Việc {job.requested_by} hẹn trước: "{_strip_handle(job.instruction, bot_username)}"'
+        " — lẳng lặng làm cho xong rồi mới gọi `send_chat_message` nhắn KẾT QUẢ, không báo "
+        "trước 'chờ tí', 'để tui lo'."
+    )
+
+
+def _links_note(texts: Sequence[str]) -> str:
+    links = _links(texts)
+    if not links:
+        return ""
+    return (
+        "\n\nTin trên có LINK: "
+        + " ".join(links)
+        + "\nNếu câu hỏi dính tới nội dung link thì NGAY BƯỚC ĐẦU đọc link đó: "
+        + LINK_FETCH_HINT
+        + " Đọc xong mới trả lời, đừng đem link hay tiêu đề của nó đi `search_web`. "
+        "Đọc không được (lỗi, trang bắt đăng nhập) mới tìm cách khác. Link chỉ đi "
+        "kèm việc khác (đặt lịch, nhắc, lưu lại...) thì khỏi đọc."
+    )
+
+
+def build_turn(
     *,
-    session_key: str,
+    messages: Sequence[HistoryLine],
+    pending: Sequence[PendingTrigger],
+    job: ScheduledJob | None,
     memory: str | None,
-    history: Sequence[HistoryLine],
-    trigger_name: str,
-    trigger_text: str,
+    attachments: Sequence[PromptAttachment],
     bot_username: str,
     now_local: str,
+    today: date,
     max_chars: int,
     truncate_chars: int,
-    context_limit: int,
-    extra_tools: bool = False,
-    mcp_prompts: Mapping[str, str] | None = None,
-    scheduled: bool = False,
-    pending: Sequence[PendingTrigger] | None = None,
-    attachments: Sequence[PromptAttachment] | None = None,
-    time_budget_s: int = 480,
-    today: date | None = None,
+    starting: bool = False,
+    joining: bool = False,
+    skipped: int = 0,
 ) -> str:
-    mem_text = (memory or "").strip() or "(chưa có gì)"
-    # The soft limit alone was not enough: prod memory sat at 3167 chars full of
-    # finished events, and a stale "đang rủ đi cầu lông" line became an invented
-    # badminton plan (2026-11-27). Over the limit, or holding expired dated
-    # events, the prompt asks for the cleanup now. ``today`` is the local date.
-    mem_nudge = _memory_nudge((memory or "").strip(), today)
-    pending = list(pending or [])
-    attach_block = _fmt_attachments(attachments or [], bot_username, truncate_chars)
-    attach_section = f"{attach_block}\n\n" if attach_block else ""
-    tools_block = tool_usage_guide(
-        composio=extra_tools,
-        history_limit=context_limit,
-        mcp_prompts=mcp_prompts,
-        time_budget_s=time_budget_s,
-    )
-    rendered = [_fmt_line(h, bot_username, truncate_chars) for h in history]
-    trigger_body = _strip_handle(trigger_text, bot_username)
-    if len(trigger_body) > truncate_chars:
-        trigger_body = trigger_body[:truncate_chars] + "…"
-
-    if scheduled:
-        # A timer fired this run: nobody is sitting in the chat waiting, so the
-        # "hang on, I'm on it" placeholder the message path asks for is pure
-        # noise here. Say so explicitly — `send_chat_message`'s own docstring
-        # still advertises that flow and the model follows it otherwise.
-        closing = (
-            "Lượt này do LỊCH HẸN tới giờ tự chạy, KHÔNG phải ai vừa nhắn gì. "
-            f'Việc {trigger_name} hẹn trước: "{trigger_body}"\n'
-            "Cứ lẳng lặng làm cho xong rồi gọi `send_chat_message` để nhắn KẾT QUẢ "
-            "vào nhóm. KHÔNG nhắn mấy câu báo trước kiểu 'chờ tí', 'để tui lo', "
-            "'đang làm nha' — không ai đang ngồi chờ cả."
-        )
-    elif len(pending) > 1:
-        pending_block = "\n".join(_fmt_pending(p, bot_username, truncate_chars) for p in pending)
-        closing = (
-            f"Có {len(pending)} tin đang chờ bạn trả lời (cũ → mới):\n"
-            f"{pending_block}\n\n"
-            "Trả lời TỪNG tin: với mỗi tin, gọi `send_chat_message` MỘT lần và "
-            "truyền `reply_to_tg_message_id` đúng bằng số ghi ở đầu dòng tin đó, "
-            "để tin trả lời được gắn (reply) đúng vào tin của người ta — đừng nhắn "
-            "trống không, đừng gộp mọi câu trả lời vào một tin. Nếu cần báo 'chờ "
-            "xíu' thì chỉ báo MỘT lần chung cho cả lượt trước khi bắt tay làm."
-        )
-    elif len(pending) == 1:
-        p = pending[0]
-        p_body = _strip_handle(p.text, bot_username)
-        if len(p_body) > truncate_chars:
-            p_body = p_body[:truncate_chars] + "…"
-        closing = (
-            f"Trả lời tin nhắn này của {p.name or 'ai đó'} (gọi `send_chat_message`, "
-            f"truyền `reply_to_tg_message_id={p.tg_message_id}` để reply đúng vào tin "
-            f'đó): "{p_body}"'
-        )
+    """``starting``: the conversation is new, so ``messages`` is recent history
+    (the bot's own lines included). ``joining``: handed to a running turn.
+    ``skipped``: how many older new messages were left out."""
+    todo = [_fmt_pending(p, bot_username, truncate_chars) for p in pending]
+    if job is not None:
+        todo.append(_fmt_job(job, bot_username))
+    attach = _fmt_attachments(attachments, bot_username, truncate_chars)
+    note = (memory or "").strip()
+    shown_note = f"{note or '(chưa có gì)'}{_memory_nudge(note, today)}"
+    # A running turn got the note when it began.
+    memory_block = "" if joining else f"Ghi nhớ hiện tại về nhóm này:\n{shown_note}\n\n"
+    if joining:
+        title = "TIN MỚI CHEN VÀO trong lúc bạn đang làm dở (cũ → mới)"
+    elif starting:
+        title = "Lịch sử chat gần đây của nhóm, mọi topic (cũ → mới)"
     else:
-        closing = (
-            f"Trả lời tin nhắn này của {trigger_name} (nhớ gọi `send_chat_message`): "
-            f'"{trigger_body}"'
+        title = "Tin mới trong nhóm từ lượt trước, mọi topic (cũ → mới)"
+    rendered = [_fmt_line(m, bot_username, truncate_chars) for m in messages]
+
+    def assemble(lines: list[str], left_out: int) -> str:
+        gap = (
+            f"(còn {left_out} tin cũ hơn không kèm ở đây, cần thì `search_history`)\n"
+            if left_out
+            else ""
         )
-
-    links = [] if scheduled else _links([p.text for p in pending] or [trigger_text])
-    if links:
-        closing += (
-            "\n\nTin trên có LINK: "
-            + " ".join(links)
-            + "\nNếu câu hỏi dính tới nội dung link thì NGAY BƯỚC ĐẦU đọc link đó: "
-            + LINK_FETCH_HINT
-            + " Đọc xong mới trả lời, đừng đem link hay tiêu đề của nó đi `search_web`. "
-            "Đọc không được (lỗi, trang bắt đăng nhập) mới tìm cách khác. Link chỉ đi "
-            "kèm việc khác (đặt lịch, nhắc, lưu lại...) thì khỏi đọc."
-        )
-
-    pace_block = (
-        # Scheduled runs have no audience waiting, so the placeholder is dropped
-        # and forbidden; see the `scheduled` closing above.
-        "QUAN TRỌNG: lượt này chạy theo lịch hẹn, không ai đang chờ — KHÔNG nhắn\n"
-        "mấy câu báo trước kiểu 'chờ tí', 'để tui lo'. Làm xong việc rồi mới gọi\n"
-        "`send_chat_message` để nhắn kết quả.\n"
-        if scheduled
-        else "QUAN TRỌNG: nếu việc cần nhiều bước hoặc mất thời gian (tra cứu, tải file,\n"
-        "chạy `composio`, đặt nhiều lịch...), hãy gọi `send_chat_message` MỘT lần\n"
-        "ngay từ đầu để báo 'ok để tui lo' (một lần chung cho cả lượt thôi) rồi mới\n"
-        "bắt tay làm — đừng để người ta chờ im ru. Làm xong thì gọi lại báo kết quả\n"
-        "bằng MỘT TIN MỚI (đừng sửa đè lên tin 'chờ tí' đó).\n"
-    )
-
-    def assemble(lines: list[str], mem: str) -> str:
-        history_block = "\n".join(lines) if lines else "(chưa có tin nào)"
         return (
-            f"{PERSONA_PROMPT}\n\n"
-            f"{SECRET_GUARD}\n\n"
-            f"Bây giờ là {now_local} (giờ Việt Nam).\n"
-            f"session_key = {session_key}\n\n"
-            "CÁCH TRẢ LỜI: bạn KHÔNG nói chuyện trực tiếp với người dùng. Muốn nhắn gì\n"
-            "vào nhóm thì phải gọi tool `send_chat_message` với session_key ở trên.\n"
-            "Được gọi nhiều lần để nhắn thành nhiều tin. Chữ bạn viết ra ngoài tool sẽ\n"
-            "KHÔNG ai thấy, nên nếu không gọi tool thì coi như bạn im lặng.\n"
-            "Ai hỏi/nhắn gì thì reply thẳng vào tin của người đó: truyền\n"
-            "`reply_to_tg_message_id` = id tin nhắn của họ khi gọi `send_chat_message`\n"
-            "(id ghi ở phần dưới). Đừng nhắn khơi khơi.\n"
-            f"{pace_block}"
-            "Chỉ khi bạn LỠ nhắn sai (sai số liệu, sai tên, nhầm người) thì mới gọi\n"
-            "`edit_chat_message` để sửa lại cho đúng — đừng dùng nó cho việc gì khác.\n\n"
-            "Nếu người ta nhờ làm gì đó vào lúc khác hoặc định kỳ (vd 'mai nhắc...',\n"
-            "'mỗi sáng 9h...'), hãy gọi tool `schedule_task` với session_key ở trên.\n\n"
-            f"{tools_block}\n\n"
-            "Người ta nhờ việc cụ thể (tìm file, tra cứu, gửi file, đặt lịch...) thì "
-            "LÀM cho xong đã — đừng né việc để đi tán dóc.\n\n"
-            f"{attach_section}"
-            f"Ghi nhớ hiện tại về nhóm này:\n{mem}{mem_nudge}\n\n"
-            f"Lịch sử chat gần đây (cũ → mới):\n{history_block}\n\n"
-            f"{closing}\n\n"
-            "Nhắn như một người trong nhóm: giọng giống tin của người thật ở trên (teen code "
-            "nhẹ, cute, tách vài tin ngắn khi tán dóc), vẫn là nàng wibu Gen Đần (thi "
-            "thoảng mới chêm tiếng Nhật / kaomoji, không gắn đuôi cố định), dài ngắn tuỳ câu hỏi, "
-            "không có gì vui thì khỏi đùa, và đừng lặp lại kiểu mở "
-            "đầu / kiểu kết / miếng khịa của mấy tin [Gen Đần] ở trên (nhất là kết "
-            "bằng câu hỏi vặn kiểu 'tính X hay Y dị...?').\n\n"
+            f"Bây giờ là {now_local} (giờ Việt Nam).\n\n"
+            f"{memory_block}"
+            f"{title}:\n{gap}{chr(10).join(lines) or '(không có)'}\n\n"
+            f"{attach + chr(10) * 2 if attach else ''}"
+            f"CẦN TRẢ LỜI:\n{chr(10).join(todo)}"
+            f"{_links_note([p.text for p in pending])}\n\n"
             f"[Nhắc lại] {SECRET_GUARD}"
         )
 
-    prompt = assemble(rendered, mem_text)
-    # Trim oldest history lines first.
-    while len(prompt) > max_chars and len(rendered) > 1:
+    text = assemble(rendered, skipped)
+    while len(text) > max_chars and len(rendered) > 1:
         rendered.pop(0)
-        prompt = assemble(rendered, mem_text)
-    # Then truncate the memory block.
-    if len(prompt) > max_chars:
-        overflow = len(prompt) - max_chars
-        mem_text = mem_text[: max(0, len(mem_text) - overflow - 1)] + "…"
-        prompt = assemble(rendered, mem_text)
-    return prompt
+        skipped += 1
+        text = assemble(rendered, skipped)
+    return text

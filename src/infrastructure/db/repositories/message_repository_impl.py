@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 
 from sqlalchemy import func, select, text, update
@@ -37,6 +38,8 @@ class MessageRepositoryImpl(IMessageRepository):
             "from_username": msg.from_username,
             "from_name": msg.from_name,
             "is_bot_self": msg.is_bot_self,
+            "is_trigger": bool(msg.is_trigger),
+            "in_session": bool(msg.in_session),
             "text": msg.text,
             "sent_at": msg.sent_at,
             "reply_to_tg_message_id": msg.reply_to_tg_message_id,
@@ -67,29 +70,27 @@ class MessageRepositoryImpl(IMessageRepository):
     async def get_by_id(self, message_id: int) -> Message | None:
         return await self._session.get(Message, message_id)
 
-    async def mark_trigger(self, message_id: int) -> None:
-        await self._session.execute(
-            update(Message).where(Message.id == message_id).values(is_trigger=True)
-        )
-
-    async def pending_triggers(self, thread_id: int, after_id: int, limit: int) -> list[Message]:
-        rows = (
-            (
-                await self._session.execute(
-                    select(Message)
-                    .where(
-                        Message.thread_id == thread_id,
-                        Message.is_trigger.is_(True),
-                        Message.id > after_id,
-                    )
-                    .order_by(Message.id.desc())
-                    .limit(limit)
-                )
+    async def claim_unseen(self, chat_id: int) -> list[Message]:
+        ids = await self._session.execute(
+            update(Message)
+            .where(
+                Message.thread_id == ChatThread.id,
+                ChatThread.chat_id == chat_id,
+                Message.in_session.is_(False),
             )
-            .scalars()
-            .all()
+            .values(in_session=True)
+            .returning(Message.id)
+            .execution_options(synchronize_session=False)
         )
-        return list(reversed(rows))
+        rows = await self._session.execute(
+            select(Message).where(Message.id.in_(ids.scalars().all())).order_by(Message.id)
+        )
+        return list(rows.scalars().all())
+
+    async def release_claim(self, message_ids: Sequence[int]) -> None:
+        await self._session.execute(
+            update(Message).where(Message.id.in_(message_ids)).values(in_session=False)
+        )
 
     async def update_text(self, thread_id: int, tg_message_id: int, new_text: str) -> None:
         await self._session.execute(
@@ -98,20 +99,24 @@ class MessageRepositoryImpl(IMessageRepository):
             .values(text=new_text)
         )
 
-    async def last_n(self, thread_id: int, n: int) -> list[Message]:
-        rows = (
-            (
-                await self._session.execute(
-                    select(Message)
-                    .where(Message.thread_id == thread_id)
-                    .order_by(Message.sent_at.desc(), Message.id.desc())
-                    .limit(n)
-                )
-            )
-            .scalars()
-            .all()
+    async def newest_in_chat(self, chat_id: int, limit: int) -> list[Message]:
+        rows = await self._session.execute(
+            select(Message)
+            .join(ChatThread, ChatThread.id == Message.thread_id)
+            .where(ChatThread.chat_id == chat_id)
+            .order_by(Message.id.desc())
+            .limit(limit)
         )
-        return list(reversed(rows))
+        return list(reversed(rows.scalars().all()))
+
+    async def last_n(self, thread_id: int, n: int) -> list[Message]:
+        rows = await self._session.execute(
+            select(Message)
+            .where(Message.thread_id == thread_id)
+            .order_by(Message.sent_at.desc(), Message.id.desc())
+            .limit(n)
+        )
+        return list(reversed(rows.scalars().all()))
 
     async def get_by_tg_id(self, thread_id: int, tg_message_id: int) -> Message | None:
         return (
@@ -122,6 +127,21 @@ class MessageRepositoryImpl(IMessageRepository):
                 )
             )
         ).scalar_one_or_none()
+
+    async def find_in_chat(self, chat_id: int, tg_message_id: int) -> Message | None:
+        # Telegram message ids are unique per chat, not per topic.
+        return (
+            (
+                await self._session.execute(
+                    select(Message)
+                    .join(ChatThread, ChatThread.id == Message.thread_id)
+                    .where(ChatThread.chat_id == chat_id, Message.tg_message_id == tg_message_id)
+                    .limit(1)
+                )
+            )
+            .scalars()
+            .first()
+        )
 
     async def prune_older_than(self, cutoff: datetime, keep_per_thread: int) -> int:
         result = await self._session.execute(

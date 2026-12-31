@@ -29,11 +29,9 @@ celery_app.conf.update(
     worker_prefetch_multiplier=1,  # don't hoard tasks behind a lock wait
     task_track_started=True,
     timezone="UTC",
-    # Backstop: if agy (or a wedged composio child) escapes the in-process
-    # timeout, the soft limit raises inside the task so its finally-blocks run,
-    # and the hard limit SIGKILLs the pool child.
-    # Sized from the whole reply budget: the complex model's run plus a
-    # fallback run on agy_model (see Settings.reply_timeout_max).
+    # Backstop: the agent service enforces the turn's own time limit. If it hangs,
+    # the soft limit raises inside the task so its finally-blocks run, and the
+    # hard limit SIGKILLs the pool child.
     task_soft_time_limit=_settings.reply_timeout_max + 120,
     task_time_limit=_settings.reply_timeout_max + 180,
     task_routes={

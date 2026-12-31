@@ -1,4 +1,6 @@
-"""A chat thread — the unit of everything: ``(chat_id, topic_id)``.
+"""A chat thread: ``(chat_id, topic_id)``, i.e. one place a message can be posted.
+
+The ``agy`` conversation is one level wider, per ``chat_id`` (``chat_session.py``).
 
 Private chat and plain group → ``topic_id = 0``. Forum topic → the topic id.
 """
@@ -23,9 +25,7 @@ class ChatThread(Base):
     # private | group | supergroup | channel
     chat_type: Mapped[str] = mapped_column(String(32), nullable=False)
     title: Mapped[str | None] = mapped_column(String(512), nullable=True)
-    # High-water mark: the largest ``messages.id`` already covered by a reply
-    # run. A queued reply whose trigger id is <= this is a no-op (an earlier
-    # run in the same thread already answered it in a batch).
-    last_answered_message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # Forum topic name. NULL until seen: the Bot API cannot look one up.
+    topic_name: Mapped[str | None] = mapped_column(String(256), nullable=True)
     created_at: Mapped[datetime] = created_at_col()
     updated_at: Mapped[datetime] = updated_at_col()

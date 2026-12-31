@@ -160,6 +160,16 @@ def resolve_topic_id(chat: Chat, message: Message) -> int:
     return 0
 
 
+def resolve_topic_name(message: Message) -> str | None:
+    """A forum topic's name, when this message happens to carry it. The Bot API
+    has no lookup, but every non-reply message in a topic "replies" to the
+    topic's root service message, which holds the name it was created with."""
+    root = message.reply_to_message
+    if root is not None and root.forum_topic_created is not None:
+        return root.forum_topic_created.name
+    return None
+
+
 def resolve_chat_title(chat: Chat) -> str | None:
     if chat.title:
         return chat.title
@@ -185,6 +195,7 @@ def to_incoming_message(update: Update) -> IncomingMessage | None:
         topic_id=resolve_topic_id(chat, message),
         chat_type=str(chat.type),
         chat_title=resolve_chat_title(chat),
+        topic_name=resolve_topic_name(message),
         tg_message_id=message.message_id,
         from_user_id=message.from_user.id if message.from_user else None,
         from_username=message.from_user.username if message.from_user else None,

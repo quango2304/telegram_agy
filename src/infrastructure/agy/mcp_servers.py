@@ -1,15 +1,17 @@
 """Extra MCP servers for ``agy``, from ``config/mcp_servers.json``.
 
-Run once at worker start (``src.entrypoints.agy_mcp_setup``): validate the file,
+Run once at agent start (``src.entrypoints.agy_mcp_setup``): validate the file,
 health-check every enabled server, and write agy's own ``mcp_config.json`` with
-our ``memory`` server plus the servers that answered. Each server's optional
+the servers that answered, which each chat's home gets a copy of. Our own
+``memory`` server is not in it: that one is attached per conversation, with the
+chat's key (session_pool.py). Each server's optional
 ``prompt`` (when to use it) goes to :data:`PROMPTS_PATH` for the prompt builder,
 again only for servers that answered — never tell the model about a tool it
 doesn't have.
 
 Facts this relies on (agy 1.3.3, tested):
 
-- agy reads ``~/.gemini/config/mcp_config.json`` on every run. The shape below
+- agy reads ``~/.gemini/config/mcp_config.json`` when it starts. The shape below
   (``command``/``args``/``env`` or ``serverUrl``/``headers``, plus ``disabled``)
   is exactly what ``agy mcp add`` writes.
 - A server that fails fast (connection refused, command exits) is skipped
@@ -19,7 +21,7 @@ Facts this relies on (agy 1.3.3, tested):
 - Every enabled server's tool list goes into every prompt.
 
 The file is rebuilt from scratch each start, so a server removed from
-``mcp_servers.json`` does not survive a ``docker compose restart worker``.
+``mcp_servers.json`` does not survive a ``docker compose restart agent``.
 """
 
 from __future__ import annotations
@@ -42,7 +44,7 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
 
-from src.infrastructure.agy.agy_client_impl import _GOSU, SCRUBBED_ENV
+from src.infrastructure.agy.runtime_env import GOSU, SCRUBBED_ENV
 from src.shared.logger import get_logger
 
 logger = get_logger(__name__)
@@ -53,7 +55,7 @@ RESERVED_NAME = "memory"
 LOCAL_CHECK_SECONDS = 60
 REMOTE_CHECK_SECONDS = 10
 # Root-only (not under /home/agy): the agy user must not be able to rewrite its
-# own instructions. Written by the worker entrypoint, read by the reply runner.
+# own instructions. Written by the agent's entrypoint, read by the agent service.
 PROMPTS_PATH = "/var/lib/telegram_agy/mcp_prompts.json"
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -224,7 +226,7 @@ def _local_params(spec: ServerSpec, agy_user: str) -> StdioServerParameters:
     process. The SDK merges our PATH/HOME into ``env``; ``env -i`` drops them."""
     pairs = [f"{k}={v}" for k, v in (SCRUBBED_ENV | spec.env).items()]
     return StdioServerParameters(
-        command=_GOSU,
+        command=GOSU,
         args=[agy_user, "env", "-i", *pairs, spec.command, *spec.args],
         cwd="/tmp",
     )
@@ -312,7 +314,7 @@ def write_prompts(prompts: Mapping[str, str], path: str = PROMPTS_PATH) -> None:
 
 
 def read_prompts(path: str = PROMPTS_PATH) -> dict[str, str]:
-    """``{}`` when absent (no extra servers, or not the worker) or unreadable —
+    """``{}`` when absent (no extra servers) or unreadable —
     a missing hint must never fail a reply."""
     try:
         with open(path, encoding="utf-8") as fh:

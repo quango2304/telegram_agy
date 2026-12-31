@@ -4,13 +4,18 @@
 by nobody — the only way to reach the chat is the MCP server this project hosts
 (`src/delivery/mcp/server.py`, server name **`memory`**).
 
-## The session key
+## Which chat a call belongs to
 
-Every tool takes an opaque **`session_key`**, minted per run and injected into the
-prompt. It resolves to exactly one chat thread and expires after
-`SESSION_TTL_SECONDS` (default 600). This is what stops a prompt-injected
-instruction from making the bot post into a different chat: the key is the only
-addressing mechanism, and it only ever points at the thread being handled.
+The agent opens each chat's conversation with an **`X-Chat-Key`** HTTP header for
+this server (`chat_sessions.mcp_key`, random, one per chat). Every tool reads the
+chat from it. It is not a tool argument: the model never sees it, so no injected
+instruction can make the bot post into, read or remember for another chat.
+
+Inside the chat, a message can only go to a topic with an **open run**, that is
+where a person or a schedule is waiting for an answer in this turn. Otherwise the
+tool answers with the list of valid topics. When `reply_to_tg_message_id` names a
+message of such a topic, that topic wins over `topic_id`, because the model
+occasionally mixes them up.
 
 The server is reachable only on the compose network. Never publish port 8010
 anywhere but local dev.
@@ -19,15 +24,15 @@ anywhere but local dev.
 
 | Tool | What it does |
 |---|---|
-| `send_chat_message(session_key, text, reply_to_tg_message_id=0)` | Send a message to the current thread. Callable several times per run. Long text is auto-chunked. Returns the Telegram message ids it sent. |
-| `edit_chat_message(session_key, tg_message_id, text)` | Correct a message the bot itself already sent in this thread (wrong number, wrong name). **Not** for turning a "chờ tí" placeholder into the answer — that is a new message. |
-| `send_chat_file(session_key, file_path, caption="")` | Send a file. Paths must be under `/outbox`; files over `TELEGRAM_MAX_FILE_MB` (50) are rejected; the file is deleted after sending. |
-| `update_memory(session_key, memory)` | Overwrite the per-chat long-term note. Send the full merged text — it replaces, never appends. Soft budget 3000 chars (prompt), hard cap 8000 (tool). Over 3000 it still saves, but replies "Đã lưu, nhưng … VƯỢT mức 3000…" so the model can resend a tighter version that turn. Format (one line per person, `[dd/mm/yyyy]` on events only): [memory-and-history.md](memory-and-history.md#format-dated-events-undated-rules). |
-| `search_history(session_key, query, limit=0)` | Keyword-search older messages of this chat, past the prompt window. |
-| `schedule_task(session_key, instruction, when="", cron="", requested_by="")` | Schedule a one-off or recurring task for this thread. |
-| `list_scheduled_tasks(session_key)` | List this thread's scheduled tasks with ids. |
-| `update_scheduled_task(session_key, task_id, …)` | Edit instruction, timing, or enabled state. |
-| `cancel_scheduled_task(session_key, task_id)` | Delete a scheduled task. |
+| `send_chat_message(text, topic_id, reply_to_tg_message_id=0)` | Send a message to a topic being answered. Callable several times per turn. The first one in a topic replies to the trigger by default. Long text is auto-chunked. Returns the Telegram message ids it sent. |
+| `edit_chat_message(tg_message_id, text)` | Correct a message the bot itself already sent in this chat (wrong number, wrong name). **Not** for turning a "chờ tí" placeholder into the answer — that is a new message. |
+| `send_chat_file(file_path, topic_id, caption="", reply_to_tg_message_id=0)` | Send a file. Paths must be under the chat's own `/outbox/<uid>`; files over `TELEGRAM_MAX_FILE_MB` (50) are rejected; the file is deleted after sending. |
+| `update_memory(memory)` | Overwrite the per-chat long-term note. Send the full merged text — it replaces, never appends. Soft budget 3000 chars (prompt), hard cap 8000 (tool). Over 3000 it still saves, but replies "Đã lưu, nhưng … VƯỢT mức 3000…" so the model can resend a tighter version that turn. Format (one line per person, `[dd/mm/yyyy]` on events only): [memory-and-history.md](memory-and-history.md#format-dated-events-undated-rules). |
+| `search_history(query, limit=0)` | Keyword-search older messages of this chat, every topic, with the topic named. |
+| `schedule_task(instruction, topic_id, when="", cron="", requested_by="")` | Schedule a one-off or recurring task whose result goes to a topic. |
+| `list_scheduled_tasks()` | List the whole chat's scheduled tasks with ids and topics. |
+| `update_scheduled_task(task_id, …)` | Edit instruction, timing, or enabled state. |
+| `cancel_scheduled_task(task_id)` | Delete a scheduled task. |
 
 ## The post-send rule
 
@@ -41,8 +46,8 @@ and `agy` sent it up to four times. Post-effect code is wrapped in
 `contextlib.suppress(Exception)` for this reason. Keep it that way.
 
 The send count is committed before the message is stored, in its own
-transaction. The worker reads a count of 0 as "nothing went out" and may rerun
-the request, so a failed message insert must not take the count with it.
+transaction. The worker reads a count of 0 as "nothing went out" and may redo
+the turn, so a failed message insert must not take the count with it.
 
 The same applies to a long text sent in several parts. If a later part fails,
 `send_chat_message` does not raise: it reports how many parts landed and where

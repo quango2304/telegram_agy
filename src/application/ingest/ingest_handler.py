@@ -1,7 +1,7 @@
 """The ingest use case: upsert the thread, store (or update) the message.
 
-One class, one method per operation (KB rules §5). No trigger logic here — that
-is step 5, in the delivery layer.
+One class, one method per operation (KB rules §5). No trigger logic here — the
+delivery layer decides that.
 """
 
 from __future__ import annotations
@@ -20,6 +20,11 @@ class IngestHandler:
     def __init__(self, uow_factory: Callable[[], IUnitOfWork]) -> None:
         self._uow_factory = uow_factory
 
+    async def rename_topic(self, chat_id: int, topic_id: int, name: str) -> None:
+        async with self._uow_factory() as uow:
+            await uow.threads.rename_topic(chat_id, topic_id, name)
+            await uow.commit()
+
     async def ingest(self, msg: IncomingMessage) -> IngestResult:
         async with self._uow_factory() as uow:
             thread = await uow.threads.get_or_create(
@@ -27,6 +32,7 @@ class IngestHandler:
                 topic_id=msg.topic_id,
                 chat_type=msg.chat_type,
                 title=msg.chat_title,
+                topic_name=msg.topic_name,
             )
 
             if msg.is_edit:
@@ -42,6 +48,7 @@ class IngestHandler:
                     from_username=msg.from_username,
                     from_name=msg.from_name,
                     is_bot_self=False,
+                    is_trigger=msg.is_trigger,
                     text=msg.text,
                     sent_at=msg.sent_at,
                     reply_to_tg_message_id=msg.reply_to_tg_message_id,

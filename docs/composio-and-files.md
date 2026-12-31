@@ -2,19 +2,21 @@
 
 ## Sending a file to the chat
 
-To hand a file back to the user, `agy` writes it into the shared **`/outbox`**
-volume (mounted in both `worker` and `mcp`) and calls the **`send_chat_file`** MCP
-tool.
+To hand a file back to the user, `agy` writes it into the chat's own
+directory, **`/outbox/<uid>`**, in a volume mounted in both `agent` and `mcp`, and
+calls the **`send_chat_file`** MCP tool.
 
-- Paths outside `/outbox` are rejected.
+- Paths outside the calling chat's directory are rejected. `mcp` runs as root and
+  could read every chat's.
 - Files over `TELEGRAM_MAX_FILE_MB` (default 50, the Bot API `send_document`
   ceiling) are rejected.
 - The file is deleted after sending.
 
 ## Composio (optional)
 
-Set **`COMPOSIO_API_KEY`** to a `uak_…` Composio *user* API key and the image logs
-the `composio` CLI in at start. `agy` then shells out to `composio search|execute`
+Set **`COMPOSIO_API_KEY`** to a `uak_…` Composio *user* API key and the `agent`
+service logs the `composio` CLI in at start. Every chat's home gets a copy of that
+login. `agy` then shells out to `composio search|execute`
 **only when a message needs it** — so ordinary replies still cost their usual
 tokens, not the ~40k an always-on Composio MCP server would add to every prompt.
 
@@ -33,7 +35,7 @@ must be a `uak_` user key.
   search-download-send reply.
 - Typical flow: *"find X in my Drive and send it"* → `composio search` →
   `composio execute GOOGLEDRIVE_DOWNLOAD_FILE` → `curl` the returned URL into
-  `/outbox` → `send_chat_file`.
+  the outbox → `send_chat_file`.
 - The other way round: *"up file này lên drive"* replied onto (or a few messages
   after) a file in the chat → the worker has already downloaded it into the
   workdir as `./file_<id>.<ext>` → `composio execute GOOGLEDRIVE_UPLOAD_FILE`
@@ -52,5 +54,6 @@ must be a `uak_` user key.
   [security.md](security.md).
 - To add a regular MCP server instead (a few tools, always in the prompt), use
   [external-mcp-servers.md](external-mcp-servers.md).
-- A `composio` run that wedges is killed by process-group SIGKILL plus a Celery
-  hard time limit; the reply fails, the worker slot frees, nothing hangs.
+- A `composio` run that wedges is stopped when the turn times out: the turn is
+  cancelled, and if that doesn't help within 15s, every process of that chat is
+  killed.

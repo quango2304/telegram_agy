@@ -15,18 +15,18 @@ from src.shared.logger import get_logger
 logger = get_logger(__name__)
 
 
-# Retries here are the "another reply for this thread is already running" wait
-# (Redis lock held). A single reply can legitimately run for minutes — a complex
-# model run plus a fallback run — so the wait must outlast the lock's TTL
-# (reply_timeout_max + 240, see reply/runner.py), at 5s per retry.
-_LOCK_WAIT_RETRIES = max(120, (get_settings().reply_timeout_max + 240) // 5 + 1)
+# Retries are the "someone else is handing messages to this chat right now" wait,
+# and the short gap where a turn is ending. A message normally joins the running
+# turn instead. Bounded by how long a trigger stays worth answering.
+_RETRY_SECONDS = 3
+_MAX_RETRIES = get_settings().trigger_max_age_effective // _RETRY_SECONDS
 
 
 @celery_app.task(
     bind=True,
     name="tasks.generate_reply",
-    max_retries=_LOCK_WAIT_RETRIES,
-    default_retry_delay=5,
+    max_retries=_MAX_RETRIES,
+    default_retry_delay=_RETRY_SECONDS,
 )
 def generate_reply(self, message_id: int) -> None:  # noqa: ANN001
     from src.infrastructure.reply.runner import run_generate_reply
@@ -37,8 +37,8 @@ def generate_reply(self, message_id: int) -> None:  # noqa: ANN001
 @celery_app.task(
     bind=True,
     name="tasks.run_scheduled",
-    max_retries=_LOCK_WAIT_RETRIES,
-    default_retry_delay=5,
+    max_retries=_MAX_RETRIES,
+    default_retry_delay=_RETRY_SECONDS,
 )
 def run_scheduled(self, scheduled_task_id: int) -> None:  # noqa: ANN001
     from src.infrastructure.reply.runner import run_scheduled_reply

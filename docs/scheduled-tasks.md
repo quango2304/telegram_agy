@@ -4,11 +4,11 @@ Gen Đần can be told, in plain language, to do something later or on a schedul
 *"ê mỗi sáng 9h nhắc cả nhóm đi họp"*, *"5 phút nữa nhắc tao uống nước"*.
 
 `agy` turns that into a **`schedule_task`** MCP call. `beat` checks for due rows
-every minute and, when one fires, enqueues a normal reply turn for that thread
-whose "message" is the saved instruction — so the bot acts on it exactly as if
-someone had just sent it, with full history and memory in context.
+every minute and, when one fires, hands the saved instruction to the chat's
+conversation as a job to do. It starts a turn, or joins the one that is running,
+like any message ([replies.md](replies.md#one-conversation-per-chat)).
 
-A scheduled reply is a plain message in the thread, not a Telegram reply to
+A scheduled reply is a plain message in its topic, not a Telegram reply to
 anything.
 
 **No "chờ tí" placeholder.** On the message path the prompt tells `agy` to send a
@@ -27,11 +27,12 @@ rồi, đây" flow on every run, and the model follows it unless told not to.
   expression) — exactly one, never both.
 - A run missed by more than ~10 minutes (the stack was down) is **skipped**, not
   replayed. Recurring rows roll forward to the next occurrence; one-offs disable.
-- Scheduling is **per thread** (DM, group, or forum topic). The agent lists, edits
-  and cancels only its own thread's tasks.
+- A task belongs to one topic, where its result goes. Listing, editing and
+  cancelling work across the **whole chat**, from any topic.
+- `agy` in ACP mode has its own timers and background tasks. The instructions
+  forbid them for waiting: they die with the turn.
 
 ## Tools
 
 `schedule_task`, `list_scheduled_tasks`, `update_scheduled_task`,
-`cancel_scheduled_task` — all keyed by the same opaque `session_key` as every other
-tool. See [mcp-tools.md](mcp-tools.md).
+`cancel_scheduled_task`. See [mcp-tools.md](mcp-tools.md).

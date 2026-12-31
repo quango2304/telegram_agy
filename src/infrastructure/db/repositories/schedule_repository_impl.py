@@ -5,6 +5,7 @@ from datetime import datetime
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.domain.entities.chat_thread import ChatThread
 from src.domain.entities.scheduled_task import ScheduledTask
 from src.domain.interfaces.repositories import IScheduleRepository
 
@@ -35,35 +36,28 @@ class ScheduleRepositoryImpl(IScheduleRepository):
         await self._session.flush()
         return task
 
-    async def list_for_thread(self, thread_id: int) -> list[ScheduledTask]:
-        rows = (
-            (
-                await self._session.execute(
-                    select(ScheduledTask)
-                    .where(ScheduledTask.thread_id == thread_id)
-                    .order_by(ScheduledTask.enabled.desc(), ScheduledTask.run_at.asc())
-                )
-            )
-            .scalars()
-            .all()
+    async def list_for_chat(self, chat_id: int) -> list[ScheduledTask]:
+        rows = await self._session.execute(
+            select(ScheduledTask)
+            .join(ChatThread, ChatThread.id == ScheduledTask.thread_id)
+            .where(ChatThread.chat_id == chat_id)
+            .order_by(ScheduledTask.enabled.desc(), ScheduledTask.run_at.asc())
         )
-        return list(rows)
+        return list(rows.scalars().all())
 
     async def get_by_id(self, task_id: int) -> ScheduledTask | None:
         return await self._session.get(ScheduledTask, task_id)
 
-    async def get_for_thread(self, thread_id: int, task_id: int) -> ScheduledTask | None:
+    async def get_for_chat(self, chat_id: int, task_id: int) -> ScheduledTask | None:
         return (
             await self._session.execute(
-                select(ScheduledTask).where(
-                    ScheduledTask.id == task_id, ScheduledTask.thread_id == thread_id
-                )
+                select(ScheduledTask)
+                .join(ChatThread, ChatThread.id == ScheduledTask.thread_id)
+                .where(ScheduledTask.id == task_id, ChatThread.chat_id == chat_id)
             )
         ).scalar_one_or_none()
 
-    async def update_fields(
-        self, thread_id: int, task_id: int, **fields: object
-    ) -> ScheduledTask | None:
+    async def update_fields(self, task_id: int, **fields: object) -> None:
         # `cron` may legitimately be set to None (recurring -> one-off); every
         # other field is skipped when None ("not supplied").
         clean = {
@@ -73,20 +67,11 @@ class ScheduleRepositoryImpl(IScheduleRepository):
         }
         if clean:
             await self._session.execute(
-                update(ScheduledTask)
-                .where(ScheduledTask.id == task_id, ScheduledTask.thread_id == thread_id)
-                .values(**clean)
+                update(ScheduledTask).where(ScheduledTask.id == task_id).values(**clean)
             )
-            await self._session.flush()
-        return await self.get_for_thread(thread_id, task_id)
 
-    async def delete(self, thread_id: int, task_id: int) -> bool:
-        result = await self._session.execute(
-            delete(ScheduledTask).where(
-                ScheduledTask.id == task_id, ScheduledTask.thread_id == thread_id
-            )
-        )
-        return bool(getattr(result, "rowcount", 0) or 0)
+    async def delete(self, task_id: int) -> None:
+        await self._session.execute(delete(ScheduledTask).where(ScheduledTask.id == task_id))
 
     async def due(self, now: datetime, limit: int) -> list[ScheduledTask]:
         rows = (

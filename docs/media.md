@@ -52,7 +52,9 @@ of messages after the sticker got nothing. In a sticker-heavy chat they can now
 take part of the `MEDIA_MAX_PER_RUN` budget; newest first, so the closest ones
 win.
 
-A scheduled run has no trigger message, so tier 3 never applies to it.
+A scheduled run has no trigger message, so nothing is attached to it. When several
+topics are answered in one turn, each topic picks its own, the newest trigger's
+topic first, within the one budget.
 
 In a forum topic every non-reply message carries `reply_to_tg_message_id` = the
 topic's root id (405 for the gold/VN-Index topic). Tier 2 looks that up, finds
@@ -115,11 +117,15 @@ photo can still be fetched as long as its row is within retention.
 
 ## Where the file goes
 
-The image (or file) is copied into **that run's temp workdir** — the same directory `agy`
-runs in — chowned to the unprivileged `agy` user, and deleted with the workdir when
-the run ends. Nothing lands in a shared volume, and the prompt refers to it by a
-plain relative path (`./anh_<tg_message_id>.jpg`, `./sticker_<tg_message_id>.webp`,
-or `./file_<tg_message_id>.epub`).
+The worker downloads it into `/media-in`, a volume only root can enter, shared with
+the `agent`. The agent copies it into **the chat's work directory** (`~/work`, where
+`agy` runs) as the chat's own user. The message refers to it by a plain relative path
+(`./anh_<tg_message_id>.jpg`, `./sticker_<tg_message_id>.webp`, or
+`./file_<tg_message_id>.epub`).
+
+The work directory is emptied when the next turn starts, so "mở lại hình hồi nãy" in a
+later turn needs the image attached again. A message that joins a running turn adds
+its files without emptying it.
 
 A failed download is skipped, never fatal: the run still answers, just without that
 image.

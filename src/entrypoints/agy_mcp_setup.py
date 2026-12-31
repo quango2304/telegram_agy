@@ -1,7 +1,7 @@
-"""One-shot, worker start only: build agy's MCP config from mcp_servers.json.
+"""One-shot, agent start only: build agy's MCP config from mcp_servers.json.
 
 Called by ``docker/entrypoint.sh`` when ``AGY_MCP_SERVERS_FILE`` is set (compose
-sets it on the worker alone). Exit 1 on a malformed file — the worker refusing
+sets it on the agent alone). Exit 1 on a malformed file — the agent refusing
 to start is deliberate, so a typo is never silently half-applied. A server that
 fails its health check is only skipped. See docs/external-mcp-servers.md.
 """
@@ -13,7 +13,6 @@ import sys
 import anyio
 
 from src.infrastructure.agy.mcp_servers import (
-    RESERVED_NAME,
     ConfigError,
     check_all,
     load_servers,
@@ -34,13 +33,11 @@ def main() -> int:
     except ConfigError as exc:
         for error in exc.errors:
             logger.error("mcp_servers.json invalid path=%s: %s", path, error)
-        logger.error("mcp_servers.json invalid — worker will not start until it is fixed")
+        logger.error("mcp_servers.json invalid — agent will not start until it is fixed")
         return 1
 
     servers: dict[str, dict[str, object]] = {}
     prompts: dict[str, str] = {}
-    if settings.agy_mcp_url:
-        servers[RESERVED_NAME] = {"disabled": False, "serverUrl": settings.agy_mcp_url}
 
     for spec in specs:
         if spec.disabled:

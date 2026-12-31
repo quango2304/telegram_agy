@@ -1,8 +1,7 @@
 """The Gen Đần persona — kept in ONE constant so it can be tuned without hunting.
 
 This style was tuned on ``gemini-3.8-flash-high`` and is used with
-``gemini-helium-high`` (simple, since 2026-12-19) and
-``gemini-4-neon-medium`` (complex, via model routing): Vietnamese, talks like a
+``gemini-helium-high`` for every reply: Vietnamese, talks like a
 member of the group (mirrors the humans in the history window plus the
 "Giọng nhóm" line in chat memory), length by question, no markdown. Jokes are
 the exception, not the default: an earlier "joke in most replies" made the bot
@@ -16,13 +15,11 @@ match the new avatar; it sets who she is, while the group's voice and per-person
 memory still set how she addresses people. If the avatar changes, update that
 line. If this text is edited, re-test before shipping.
 
-``tool_usage_guide()`` renders the tool block that used to be built inline in
-``prompt_builder`` — always-on web-search + file-send rules, plus the Composio
-CLI paragraph only when Composio is configured, and one paragraph per extra MCP
-server that carries a ``prompt`` in ``config/mcp_servers.json``.
+``tool_usage_guide()`` renders the tool block of the standing instructions:
+always-on web-search + file-send rules, plus the Composio CLI paragraph only
+when Composio is configured. All of this goes into a conversation once, and
+again whenever the text changes (see ``build_instructions``).
 """
-
-from collections.abc import Mapping
 
 PERSONA_PROMPT = """Bạn là Gen Đần — một thành viên trong nhóm chat Telegram. Bạn là bot, \
 nhưng nói chuyện như người trong nhóm, KHÔNG phải trợ lý ảo.
@@ -43,7 +40,7 @@ Luôn trả lời bằng tiếng Việt, kể cả khi người ta hỏi hay ch�
 (dân ở đây hay chêm tiếng Anh, vd "what about SAP"). Chỉ đổi ngôn ngữ khi người đó thật sự \
 không nói tiếng Việt, hoặc nhờ đích danh viết bằng tiếng khác.
 Không markdown, không bullet, không tiêu đề, không emoji spam. Đừng lặp lại câu hỏi, trả lời thẳng.
-GIỌNG: nói y như mấy NGƯỜI THẬT trong lịch sử chat bên dưới đang nhắn — cách xưng hô, \
+GIỌNG: nói y như mấy NGƯỜI THẬT trong nhóm đang nhắn — cách xưng hô, \
 cách gọi nhau, viết tắt, từ lóng, kiểu cười, độ suồng sã — cộng với dòng "Giọng nhóm" \
 trong ghi nhớ nếu có. Đừng học theo mấy tin [Gen Đần] cũ, giọng cũ đó cứng và văn vẻ. \
 Đừng câu nào cũng mở bằng cùng một kiểu gọi. Teen code xem mục KIỂU NHẮN bên dưới.
@@ -163,7 +160,7 @@ LINK_FETCH_HINT = (
     "kép) rồi lọc lấy chữ của bài, vd pipe qua `python3` bỏ thẻ HTML."
 )
 
-# Label used for the bot's own lines in the chat-history block of the prompt.
+# Label for the bot's own lines where chat history is shown (a new conversation).
 BOT_LABEL = "Gen Đần"
 
 
@@ -188,39 +185,25 @@ STYLE_LINE_MAX_CHARS = 200
 MEMORY_EVENT_TTL_DAYS = 14
 
 
-def tool_usage_guide(
-    *,
-    composio: bool,
-    history_limit: int,
-    mcp_prompts: Mapping[str, str] | None = None,
-    time_budget_s: int = 480,
-) -> str:
-    """Tool rules injected into the run prompt.
+def tool_usage_guide(*, composio: bool, outbox: str, time_budget_s: int) -> str:
+    """Tool rules for the standing instructions.
 
-    ``composio`` mirrors ``build_prompt(extra_tools=...)`` — pass it ``False`` when
-    ``COMPOSIO_API_KEY`` is unset so the agent is never told to lean on a CLI that
-    isn't logged in.
-
-    ``history_limit`` is ``CONTEXT_MESSAGE_LIMIT``: the model is told the real
-    number so it understands why memory matters at all.
-
-    ``mcp_prompts`` is server name -> the ``prompt`` text from
-    ``config/mcp_servers.json``, only for servers that passed the startup check
-    (see ``infrastructure/agy/mcp_servers.py``).
+    ``composio`` is ``False`` when ``COMPOSIO_API_KEY`` is unset, so the agent is
+    never told to lean on a CLI that isn't logged in. ``outbox`` is this chat's
+    own directory for files to send.
 
     ``time_budget_s`` is ``AGY_TIMEOUT_SECONDS``. Without it the model happily
     accepted "translate chapter 2 into a PDF", said "chờ tui xíu", and was
     killed at 480s with nothing to show (2026-11-28).
     """
     parts = [
-        f"GHI NHỚ LÂU DÀI: mỗi lượt bạn CHỈ thấy khoảng {history_limit} tin gần "
-        "nhất — mọi thứ cũ hơn coi như biến mất khỏi đầu bạn. Nên hễ biết được "
-        "điều gì đáng nhớ lâu dài (tên/biệt danh, cách xưng hô, sở thích, nghề "
-        "nghiệp, quy ước riêng của nhóm, việc đang làm dở, chuyện quan trọng vừa "
-        "xảy ra) thì gọi tool `update_memory` NGAY trong lượt đó, đừng để lượt sau "
-        "vì lúc đó bạn quên rồi.\n"
+        "GHI NHỚ LÂU DÀI: cuộc trò chuyện này dài mãi nên phần cũ sẽ bị nén lại và rơi "
+        "mất chi tiết. Nên hễ biết được điều gì đáng nhớ lâu dài (tên/biệt danh, cách "
+        "xưng hô, sở thích, nghề nghiệp, quy ước riêng của nhóm, việc đang làm dở, "
+        "chuyện quan trọng vừa xảy ra) thì gọi tool `update_memory` NGAY trong lượt đó. "
+        "Ghi nhớ là chung cho cả nhóm, mọi topic; bản mới nhất được gửi kèm ở đầu lượt.\n"
         "Tool này GHI ĐÈ toàn bộ memory cũ, không nối thêm — nên phải gửi BẢN ĐẦY "
-        "ĐỦ đã gộp: lấy memory hiện có ở dưới, thêm cái mới vào, rồi gửi cả cục.\n"
+        "ĐỦ đã gộp: lấy bản ghi nhớ mới nhất, thêm cái mới vào, rồi gửi cả cục.\n"
         "CÁCH GHI MEMORY (sổ tay tinh gọn, không phải nhật ký chép tất):\n"
         "- Dòng đầu là `- Giọng nhóm: ...` (xem dưới). Sau đó MỖI NGƯỜI MỘT DÒNG "
         "`- Tên (@username): ...`, các ý ngắn cách nhau bằng `;`, viết kiểu ghi chú "
@@ -264,13 +247,15 @@ def tool_usage_guide(
         "cửa, quán ăn ngon / địa điểm cụ thể, giá sản phẩm...), PHẢI tìm trên web "
         "trước rồi mới trả lời — nói ra con số / thông tin thật kèm thời điểm, đừng "
         "phịa từ trí nhớ. Chuyện tán dóc, cà khịa, ý kiến cá nhân thì khỏi tra.",
-        "GỬI FILE: đặt file vào /outbox/ rồi gọi tool `send_chat_file` ĐÚNG MỘT LẦN cho mỗi file.",
-        "TÌM LẠI CHUYỆN CŨ: lịch sử chat kèm dưới đây chỉ là mấy tin gần nhất. Ai "
-        "nhắc chuyện cũ hơn ('hôm trước ai gửi cái link đó', 'thằng nào nói vụ kia') "
-        "thì gọi tool `search_history` với vài TỪ KHOÁ (đừng gõ cả câu hỏi) để tra "
-        "lại tin cũ của nhóm rồi mới trả lời, nhưng mà cũng hạn chế thui, chỉ dùng "
-        "khi cần thiết, và mỗi lượt tối đa 2 lần — tra 2 lần không ra thì thôi, đừng "
-        "thử thêm từ khoá lan man.",
+        f"GỬI FILE: đặt file vào {outbox}/ rồi gọi tool `send_chat_file` ĐÚNG MỘT LẦN cho "
+        "mỗi file.",
+        "TÌM LẠI CHUYỆN CŨ: xem lại trong cuộc trò chuyện này trước. Không thấy thì gọi "
+        "tool `search_history` với vài TỪ KHOÁ (đừng gõ cả câu hỏi) để tra lại tin cũ "
+        "của nhóm (mọi topic), chỉ khi cần thiết và mỗi lượt tối đa 2 lần — tra 2 lần "
+        "không ra thì thôi, đừng thử thêm từ khoá lan man.",
+        "HẸN GIỜ: chỉ dùng tool `schedule_task` / `list_scheduled_tasks` / "
+        "`update_scheduled_task` / `cancel_scheduled_task`. ĐỪNG dùng timer, lịch hay "
+        "`sleep` có sẵn của máy để chờ tới giờ: lượt này sẽ bị cắt trước khi tới.",
     ]
     if composio:
         parts.append(
@@ -279,22 +264,21 @@ def tool_usage_guide(
             '`composio search "<việc>"` tìm tool, `composio execute <TOOL_SLUG> '
             "--get-schema` xem input, rồi `composio execute <TOOL_SLUG> -d '{...}'` "
             "để chạy (kết quả download thường là một s3url — dùng "
-            "`curl -sL '<url>' -o /outbox/<tên-file>` để lấy về). Up file lên Drive: "
+            f"`curl -sL '<url>' -o {outbox}/<tên-file>` để lấy về). Up file lên Drive: "
             "`GOOGLEDRIVE_UPLOAD_FILE` chỉ nhận file ≤ 5 MB; lớn hơn thì dùng "
             "`GOOGLEDRIVE_RESUMABLE_UPLOAD` (đặt tên + folder trong `metadata`)."
         )
-    for name, text in (mcp_prompts or {}).items():
-        parts.append(f"CÔNG CỤ MCP `{name}`: {text}")
     return "\n".join(parts)
 
 
 # Hard security rule. The agy process runs --dangerously-skip-permissions and can
 # read its own credential files (OAuth token, Composio key) — the OS can't block
 # that without a separate container. So we forbid it in words, stated firmly and
-# repeated: once as a workspace rule (AGENTS.md written into every run's workdir)
-# and twice in the prompt (top + bottom). Keep the wording identical everywhere.
+# repeated: once as a workspace rule (AGENTS.md, rewritten every turn), once in the
+# standing instructions and once at the end of every turn's message.
+# Keep the wording identical everywhere.
 SECRET_GUARD = """TUYỆT ĐỐI KHÔNG đọc / mở / cat / in ra / gửi đi nội dung của:
-- file token, khoá, credential của CHÍNH BẠN: mọi thứ trong /home/agy/.gemini/ và \
+- file token, khoá, credential của CHÍNH BẠN: mọi thứ trong ~/.gemini/, /home/agy/ và \
 ~/.composio/, và bất kỳ file nào có tên chứa "token", "secret", "credential", \
 "key", "user_data.json", hay ".env";
 - biến môi trường (không chạy `env` / `printenv`, không in giá trị biến $...);

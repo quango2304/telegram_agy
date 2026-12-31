@@ -1,6 +1,7 @@
 # Working on this repo
 
-Gen Đần — a Telegram bot that answers by shelling out to the `agy` CLI. Read
+Gen Đần — a Telegram bot that answers through the `agy` CLI in ACP mode, one endless
+conversation per chat. Read
 [docs/architecture.md](docs/architecture.md) first; it explains the service split
 and the one non-obvious rule about the Unit of Work.
 
@@ -15,10 +16,10 @@ afterwards, not "if there's time".
 
 | If you touch… | Update |
 |---|---|
-| trigger rules, batching, the lock, reactions, edits | [docs/replies.md](docs/replies.md) |
-| model routing, Jev, per-model timeouts | [docs/model-routing.md](docs/model-routing.md) |
+| trigger rules, hand-over, steering, compaction, the locks, reactions, edits | [docs/replies.md](docs/replies.md) |
+| the persona's wording | [docs/persona.md](docs/persona.md) |
 | image selection/fetching, media columns | [docs/media.md](docs/media.md) |
-| prompt window, retention, search, chat memory | [docs/memory-and-history.md](docs/memory-and-history.md) |
+| retention, search, chat memory | [docs/memory-and-history.md](docs/memory-and-history.md) |
 | any MCP tool signature or behaviour | [docs/mcp-tools.md](docs/mcp-tools.md) |
 | scheduling | [docs/scheduled-tasks.md](docs/scheduled-tasks.md) |
 | any setting in `config.py` | [docs/configuration.md](docs/configuration.md) **and** `.env.example` |
@@ -58,6 +59,9 @@ Config changes need `docker compose ... up -d`, not `docker restart`.
 - **Copy primitives out of a UoW block before it closes.** `__aexit__` always rolls
   back, which expires every ORM instance; reading an attribute afterwards raises
   `DetachedInstanceError`.
+- **Never let anything reach a chat's `agy` home or work directory as root.** Go
+  through `ChatAgent._unpack`, which writes as the chat's user, so a planted symlink
+  leads nowhere.
 - **A failed run leaves the thread silent, on purpose.** Don't add a fallback
   message without asking — it's an explicit product decision.
 - **The persona and `SECRET_GUARD` live in one file** (`src/shared/persona.py`).

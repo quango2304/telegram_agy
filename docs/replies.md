@@ -1,4 +1,4 @@
-# Replies: triggers, batching, acknowledgement
+# Replies: triggers, the conversation, acknowledgement
 
 ## When the bot answers
 
@@ -23,125 +23,116 @@ exchange), an edited message, or a service message.
 
 Every message the bot can see is stored regardless of whether it triggers a reply.
 
-## How a reply happens
+## One conversation per chat
 
-The worker does **not** send anything to Telegram. It takes the per-thread lock,
-builds the prompt, reacts 👀, asks Jev which model to use (Helium for plain chat,
-Neon for market outlook / evaluation / multi-step reasoning, see
-[model-routing.md](model-routing.md)), and runs `agy`; `agy` then calls the **`send_chat_message`**
-MCP tool — once, or several times for a "chờ tí… xong rồi, đây" flow (message
-path only; see [scheduled-tasks.md](scheduled-tasks.md)) — and the
-`mcp` service (which holds the bot token) does the actual sending, replies the
-first message to the trigger, and stores each one as `is_bot_self`.
+A whole group, with all its topics, is **one `agy` conversation that never ends**.
+It is not rebuilt per reply: each turn only adds what is new.
 
-A runaway guard caps a single run at **12 send/edit actions**.
+1. `bot` stores every message, and marks the ones asking for a reply
+   (`messages.is_trigger`). Only those enqueue a task.
+2. The worker claims **every message of the chat, from any topic, that the
+   conversation has not seen yet** (`messages.in_session`) and hands them over in
+   one turn, each labelled with its topic, plus a `CẦN TRẢ LỜI` list naming the
+   triggers. Untagged chatter is read, never answered.
+3. `agy` calls **`send_chat_message`** with the topic of the message it answers,
+   once or several times ("chờ tí… xong rồi, đây"). The `mcp` service does the
+   sending and stores each message as `is_bot_self`.
 
-### Silence is deliberate
+So a question tagged in *General* can be answered with something said in *Ebooks*
+an hour ago, and lands in *General*.
 
-If `agy` fails, times out, or never calls a send tool, **the thread stays silent**.
-There is no worker-side fallback message. This is a chosen trade-off: no fake
-reassurance. The only signal is the reaction, which flips from 👀 to 😴
-(`REACTION_FAILED`). The worker log says which case it was — see
-[operations.md](operations.md#why-didnt-the-bot-answer).
+`in_session` is a flag per row and not a "last id seen" mark, because rows commit
+out of order and a mark would skip one for good.
 
-A run that **fails after already sending something** — typically "chờ tí" and
-then a timeout — is logged as a failure (`agy failed after sending`) and gets
-the 😴. Its messages **are** still marked answered: anything that reached the
-chat counts, so the next trigger does not redo the request. Retrying it meant
-another "chờ tí" and, for the slow asks that cause this, usually another
-timeout. Only a run that sent **nothing** leaves its messages unanswered for the
-next trigger to pick up.
+A new conversation starts with the chat's newest `SESSION_CATCHUP_LIMIT` (200)
+messages, the bot's own included. The same number caps one hand-over after a long
+quiet period; the turn says how many older ones were left out.
 
-### One retry for upstream blips
+### What the model is told
 
-If `agy` exits with a transient upstream error (Gemini `UNAVAILABLE` / 5xx /
-429) **and nothing was sent yet**, the worker waits 5s and runs it once more, on
-the same model, with whatever is left of that model's budget
-(`AGY_TIMEOUT_SECONDS` or `AGY_TIMEOUT_SECONDS_COMPLEX`; skipped under 60s). Nothing is retried
-after a send, because the rerun would repeat it.
+| Text | When | Built by |
+|---|---|---|
+| Persona, `SECRET_GUARD`, how to work, tool guide | when the conversation starts, and again when the text changes | `build_instructions` |
+| `AGENTS.md`: `SECRET_GUARD`, external servers' hints | rewritten every turn, re-read by `agy` every turn | `build_rules` |
+| Time, chat memory, new messages, attachments, what to answer | every turn | `build_turn` |
 
-### Fallback to the default model
+- `chat_sessions.prompt_hash` records which version of the instructions a
+  conversation has. After a deploy that changes them, each chat's next turn
+  resumes with the new text. `agy` **appends** it and never replaces the old one,
+  so the text opens by saying it supersedes all earlier versions.
+- `agy` cuts `AGENTS.md` at about 24,000 bytes. Keep it short. Chat memory
+  deliberately stays out of it: members influence that text, and `AGENTS.md` counts
+  as hard rules.
 
-When the routed **complex** model gives up before anything was sent, the worker
-reruns the request once on `AGY_MODEL`, with that model's full
-`AGY_TIMEOUT_SECONDS`. Four causes trigger it:
+### Messages that arrive while it is working
 
-- an exhausted **quota**
-- a **timeout** (`print_timeout`, or the backstop `timeout`)
-- a **`model_error`**: the complex model's first output was an error
-- an **`unknown_model`**: `agy` does not offer the complex model at all
-  (`invalid model selection`), e.g. after it was withdrawn
+Nobody queues behind a slow job. A new trigger **joins the running turn**
+(`/steer`), whatever topic it is in: `agy` reads it after its current step, and a
+shell command that is still running moves to the background. It answers the new
+message, then goes on with the first job and reports it. If the new message says
+stop or changes the request, it does that instead.
 
-Any of these on
-`AGY_MODEL` itself has nowhere to fall back to and leaves the thread silent. The
-log line is `agy falling back … reason=<error>`, and the rerun's lines carry
-`fallback=1`.
+Measured: a question asked 14s into a 36s shell command was answered 5s later, and
+the command's result still arrived. "Thôi dừng đi" stopped a `sleep 40` in 6s.
 
-Not `background_timeout`: that is a slow shell command, which Flash would hit
-too. Not after a send: the rerun would repeat what already went out. So a "chờ
-tí" followed by an Argon timeout still leaves the thread hanging.
+Each joining message gets a full `AGY_TIMEOUT_SECONDS` again, up to twice that for
+the whole turn. If the turn ends at that very moment, the hand-over is refused and
+the message starts a turn of its own.
 
-**The timeout case** was added on 2026-11-16. A photo question routed to Argon
-got an `error_message` step at +106s and another at +410s, with 0 tokens and no
-tools. Argon was failing upstream, but `agy` kept the turn open until the 480s
-`--print-timeout`, and the group got nothing. Flash answered the next message in
-26s. A plain timeout fallback is slow, though: the reply arrives
-`AGY_TIMEOUT_SECONDS_COMPLEX` + up to `AGY_TIMEOUT_SECONDS` after the question
-(up to 16 min on prod). That is late, but better than silence. The Celery limits,
-the thread lock, the lock-wait retries and the session key's TTL are all sized
-for the combined budget (`Settings.reply_timeout_max`). If any of them is
-shorter, the fallback gets killed or raced.
+Two Redis locks per chat keep this in order: `lock:turn:<chat>` is held by the task
+that started the turn (60s TTL with a heartbeat, so a killed worker frees the chat
+within a minute), `lock:handover:<chat>` while messages are collected and handed
+over.
 
-**The early exit (`model_error`)** saves most of that wait in the failure mode
-actually seen. The complex model runs with `bail_on_error`. If its first output
-is an `error_message` step, with no tokens and no tool call yet, the worker kills
-`agy` at once and falls back. From 2026-10-16 to 2026-11-16 that pattern decided
-every case:
+Several people tagging at once end up in one turn (at most `_MAX_PENDING`, 10), one
+answer each, in the right topic. The other tasks then log `trigger already handed
+over`.
 
-- **Argon:** 53 runs. Both failures (`print_timeout`) opened with a no-token
-  `error_message`, at +106s and +304s, and never recovered. No successful run
-  started that way.
-- **Flash:** 56 runs with `error_message` steps. Most came after real output,
-  and several runs that opened with one still finished `ok`.
+A runaway guard caps a turn at **12 send/edit actions per thing to answer**.
 
-So the rule is narrow on purpose. It applies only to the complex model (Flash
-has nothing to fall back to and often recovers), and only before any output (an
-error mid-run is usually one failed tool turn, which `agy` retries).
+### Long conversations: compaction
 
-**The quota case:** a 429 whose stderr mentions a **quota** (`Individual quota reached … Resets in
-46h…`) is classified `quota`, not `transient`: the account's allowance for that
-model is spent for days, so retrying it 5s later only burns another 6s and still
-leaves the thread silent. On 2026-10-11 the Claude quota ran out while Gemini
-still worked; every message Jev routed to `AGY_MODEL_COMPLEX` (all ebook asks)
-went unanswered until this existed.
+When the context reaches `AGY_COMPACT_TOKENS` (100,000), the agent sends `/compact`
+**after** the reply, while nobody is waiting. It takes 5–10s. The instructions and
+the recent part survive, older parts become a summary. Facts that must last go into
+chat memory ([memory-and-history.md](memory-and-history.md)).
 
-**The unknown-model case** was added on 2026-12-18. Argon vanished from the
-account's `agy models` list around 2026-12-01. `agy` then exited 1 within ~6s
-with `invalid model selection (--model "gemini-4-argon-medium") … not recognized
-as a known model`. That was classified `nonzero`, which does not fall back, so
-every complex run went silent: the weekday 10:00 scheduled report stopped for 2.5
-weeks before anyone looked. Like `quota`, nothing remembers it between runs, so
-each complex run loses those ~6s until `AGY_MODEL_COMPLEX` is changed. If
-`AGY_MODEL` itself is the one withdrawn, every run fails `unknown_model` and the
-bot goes quiet everywhere.
+**Why not leave it to `agy`'s own auto-compaction?** It runs before the model has
+read the new prompt, and summarises that away with the rest. In testing (2026-12-31)
+the bot then answered an older "chào Đần" a second time and never answered the
+actual question. It stays on as a backstop at 4× our limit, for a single turn that
+grows huge by itself.
 
-Each message still tries the complex model first (≈6s lost per run while the
-quota is out); nothing remembers the exhaustion between runs.
+### A conversation that is lost or broken
 
-## Batching rapid triggers
+If `agy` can't read a conversation, or every turn in it fails on its own context,
+the agent reports `session_lost`. The worker starts a new conversation from the
+stored messages and answers in the same go. Without this the chat would stay silent
+for good, since every later turn fails the same way. This was seen with an
+auto-compaction limit of 30K, where the compaction itself failed
+(`maxMessageTokens must be positive`). `agy` reports such errors as the model's
+*text* (`⚠ agent executor error: …`) and ends the turn normally, so the agent looks
+for that text.
 
-Several people can @-mention the bot while one reply is already running. Rather
-than queueing a separate `agy` run per message:
+## Silence is deliberate
 
-1. Each trigger is flagged (`messages.is_trigger`) before its Celery task is
-   enqueued.
-2. The task that wins the Redis lock gathers **every unanswered trigger** for the
-   thread — newest `_MAX_PENDING_PER_RUN` (**10**) — and answers them all in one
-   `agy` run, one reply each, with the right `reply_to_tg_message_id` per message.
-3. Once `agy` has sent at least one message (even if the run then fails), it
-   advances the thread's high-water mark (`chat_threads.last_answered_message_id`)
-   past those messages, so the sibling tasks queued for them become no-ops
-   (`trigger already covered`).
+If a turn fails, times out, or never calls a send tool, **the thread stays silent**.
+There is no fallback message. This is a chosen trade-off: no fake reassurance. The
+only signal is the reaction, which flips from 👀 to 😴 (`REACTION_FAILED`). The log
+says which case it was — see [operations.md](operations.md#why-didnt-the-bot-answer).
+
+What happens to the messages of a failed turn:
+
+- **Something was sent, or the turn timed out or was cut off:** they count as
+  handed over. The conversation knows about them, and the next turn often finishes
+  the job by itself: after a timeout on "tóm tắt 5 tin công nghệ", a later "còn sống
+  không" got its answer *and* the five stories.
+- **Nothing was sent and the turn never really ran** (quota, upstream error, failed
+  start): they go back, and the next turn in the chat picks them up.
+- **The agent is restarting:** the task retries every 3s until it is back.
+
+An upstream blip (`UNAVAILABLE`, 5xx, 429) with nothing sent yet is retried once
+after 5s. Nothing is retried after a send, because that would repeat it.
 
 ### Messages sent during a restart
 
@@ -152,30 +143,20 @@ but not answered.
 
 ### Stale triggers are dropped
 
-A trigger whose run sent nothing stays unanswered until the next run in that
-thread, and a scheduled run does not move the mark. Before this rule, that
-"next run" could come the following day. On 2026-11-19 a question bác Hiệp asked
-at 14:32 the afternoon before (Hydrogen timed out on it) was batched into a reply
-to Toản's message, and the answer landed under Toản's message, addressed to
-Hiệp. Toản: "reply của bác Hiệp giờ nó mới tl".
+A trigger that went back waits for the next turn, which can be the next day. On
+2026-11-19 a question bác Hiệp asked at 14:32 the afternoon before was batched into
+a reply to Toản's message, and the answer landed under Toản's message. Toản: "reply
+của bác Hiệp giờ nó mới tl".
 
-So any gathered trigger older than `TRIGGER_MAX_AGE_MINUTES` (default 30) is
-dropped from the batch and logged as `stale triggers skipped … tg_ids=[…]`. If
-nothing fresh is left, the task ends. The mark moves past the dropped triggers
-with the next answered run. The 😴 on them stays as the trace.
-
-The cutoff is floored at `reply_timeout_max` + 300s. That is the longest a live
-trigger can wait for the lock behind one full reply (complex model plus
-fallback), plus the lock-wait slack in `tasks.py`. A lower setting would drop
-triggers that were only queued, not abandoned.
-
-Sibling tasks that arrive while the lock is held retry every 5s, up to 120 times —
-a budget that outlasts one full run plus the lock TTL.
+So a trigger older than `TRIGGER_MAX_AGE_MINUTES` (default 30) is still read, but
+not listed under `CẦN TRẢ LỜI`, and logged as `stale triggers skipped …
+tg_ids=[…]`. The 😴 on it stays as the trace. The cutoff is floored at
+`reply_timeout_max` + 300s, the longest a live trigger can wait.
 
 ## Acknowledgement: the 👀 and 😴 reactions
 
-When a run starts, the bot reacts with `REACTION_ACK` (default 👀) on the newest
-pending trigger, and **clears it once the reply lands**.
+When a message is handed to `agy`, the bot reacts with `REACTION_ACK` (default 👀) on
+it, and **clears it once the turn is over** and its topic got an answer.
 
 If the run fails (an error, a timeout, or no send tool called, whether or not a
 "chờ tí" went out first), the 👀 is **replaced** by `REACTION_FAILED` (default
@@ -188,6 +169,9 @@ keep the 👀.
 
 Setting the reaction is best-effort: a group can restrict `available_reactions`,
 and that must never fail a reply. Set `REACTION_ACK=` (empty) to disable.
+
+A 👀 that never goes away means the worker was killed mid-turn. The answer may still
+have come: the agent finishes the turn without it.
 
 A `send_chat_action(TYPING)` also fires, but Telegram expires it after ~5s, which
 is why the reaction exists for long runs.
@@ -210,5 +194,5 @@ if you loosen that wording, expect the model to start editing placeholders again
 A **scheduled** run skips the placeholder entirely — nobody is waiting on a timer
 — see [scheduled-tasks.md](scheduled-tasks.md).
 
-Only the bot's own messages, in the current thread, can be edited. Edits share the
-same 12-action runaway budget as sends.
+Only the bot's own messages in this chat can be edited. Edits share the runaway
+budget with sends.

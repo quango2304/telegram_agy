@@ -6,7 +6,7 @@
 make dev        # build + start the whole dev stack (hot-reload)
 make logs       # tail everything
 make ps         # service status
-make shell      # bash in the worker container
+make shell      # bash in the agent container (where agy runs)
 make migrate    # alembic upgrade head
 make verify     # ruff check + format check + ty + compileall
 make fmt        # auto-fix and format
@@ -41,15 +41,19 @@ produces an empty migration — then delete that file.
 On prod, check that `make prod` really replaced the containers
 (`docker compose -f docker-compose.yml ps` shows a fresh uptime). On 2026-12-19
 it built a new image but left `bot`, `worker`, `beat` and `mcp` running the old
-one; `docker compose -f docker-compose.yml up -d --force-recreate --no-deps bot
-worker beat mcp` fixed it. The cause is unknown.
+one; `docker compose -f docker-compose.yml up -d --force-recreate --no-deps mcp agent
+bot worker beat` fixed it. The cause is unknown.
+
+Restarting `agent` cuts off the turns that are running: they end as
+`error=agent_lost` with a 😴, and are not redone. Before a deploy, check that the
+last `agent turn start` line has its `agent turn done`.
 
 Two traps, both of which look like "my change did nothing":
 
-- **Only `bot` and `mcp` hot-reload.** They run under `watchfiles`; `worker` and
-  `beat` do not. After editing anything the worker runs — `runner.py`,
-  `prompt_builder.py`, `persona.py`, `agy_client_impl.py`, the repositories — run
-  `docker compose -f docker-compose.dev.yml restart worker`.
+- **Only `bot` and `mcp` hot-reload.** They run under `watchfiles`; `worker`,
+  `agent` and `beat` do not. After editing `runner.py`, `prompt_builder.py`,
+  `persona.py`, `session_pool.py` or the repositories, run
+  `docker compose -f docker-compose.dev.yml restart worker agent`.
 - **Config changes need containers recreated**, not restarted:
   `docker compose ... up -d`. `docker restart` does **not** re-read `env_file`.
 
@@ -62,63 +66,79 @@ code.
 installer in a layer that Docker caches forever. To get a newer CLI, bump
 `ARG AGY_CLI_REFRESH` (any new value; use the date) in **both** Dockerfiles, then
 `git pull && make prod`. Check with
-`docker compose -f docker-compose.yml exec -u agy worker agy --version`.
+`docker compose -f docker-compose.yml exec -u agy agent agy --version`.
 
 After an upgrade, re-run `agy models` the same way: the model list is per account
-and can change with the CLI (Argon disappeared this way, see
-[model-routing.md](model-routing.md)). The OAuth token is bind-mounted from the
+and can change with the CLI (Argon disappeared this way around 2026-12-01). Test one
+multi-turn chat too: the ACP behaviour listed in `acp.py` was checked on 1.6.6 and is
+not a promise. The OAuth token is bind-mounted from the
 host, so an upgrade does not need a new sign-in.
+
+## Resetting a chat's conversation
+
+The next turn starts a new one from the newest `SESSION_CATCHUP_LIMIT` messages. Chat
+memory is kept.
+
+```bash
+docker compose -f docker-compose.yml exec db sh -c 'psql -U $POSTGRES_USER $POSTGRES_DB \
+  -c "update chat_sessions set acp_session_id = null where chat_id = <chat_id>"'
+```
 
 ## Troubleshooting
 
 | Symptom | Cause |
 |---|---|
-| `agy` result has `"status":"CANCELED"` and a non-empty `denied_actions` | `--dangerously-skip-permissions` is missing from the `agy` invocation. |
 | MCP calls fail with `421 Misdirected Request` | `TransportSecuritySettings.allowed_hosts` doesn't list `mcp` / `mcp:*`. |
 | MCP server raises `RuntimeError: Task group is not initialized` | The Starlette app isn't running `mcp.session_manager.run()` in its lifespan. Use the app returned by `streamable_http_app()` directly. |
 | `bot` container exits immediately | `TELEGRAM_BOT_TOKEN` empty/wrong, or a migration error — check the log. |
-| Bot said "chờ tí" / "để tui lo" and then nothing | The run timed out after sending the placeholder: `agy failed after sending … error=print_timeout` or `background_timeout`. `stuck=` names the step it was on. |
-| Trigger handled (`reply sent` / `agy_ok`) but nothing in the chat | `agy` answered in plain text instead of calling `send_chat_message`. Look for `agy called no send tool`. By design there is no fallback; tighten the persona/prompt. |
+| Bot said "chờ tí" / "để tui lo" and then nothing | The turn timed out after sending the placeholder: `agy failed after sending … error=timeout`. `stuck=` in `agent turn done` names the step it was on. |
+| `agy called no send tool` and nothing in the chat | `agy` answered in plain text instead of calling `send_chat_message`. `text=` in `agent turn done` shows it when no tool was used at all. By design there is no fallback; tighten the instructions. |
 | `send_chat_message` fails with a Telegram error | The `mcp` service is missing `TELEGRAM_BOT_TOKEN`, or the bot was removed from the chat. |
 | A file or message is sent 2–4 times | Something after the send raised, so MCP marked the tool failed and `agy` retried. Post-effect code must never raise — see [mcp-tools.md](mcp-tools.md). |
 | `DetachedInstanceError` | An ORM attribute was read after its UoW block closed. Copy primitives out inside the block — see [architecture.md](architecture.md). |
 | Bot ignores messages in a group | It only answers on @-mention or a reply to itself. Not a bug — see [replies.md](replies.md). |
 | DB errors on first boot | Run `make migrate` once. |
-| `worker` restarts in a loop right after start; log says `mcp_servers.json invalid` | A mistake in `config/mcp_servers.json`. The worker refuses to start on purpose. Every problem is logged on its own line. Fix the file, then `restart worker`. See [external-mcp-servers.md](external-mcp-servers.md). |
-| Suddenly **every** reply ends `outcome=print_timeout` with `stuck=… call_mcp_tool … "ServerName": "<x>"` | External MCP server `<x>` started hanging after the worker started. The startup check can't catch that. Set `"disabled": true` on it (or fix it) and restart the worker. |
-| A scheduled task never posts, or complex questions get no answer, while plain chat works | `AGY_MODEL_COMPLEX` names a model the account no longer offers. Look for `outcome=unknown_model` (or, before 2026-12-18, `outcome=nonzero … invalid model selection`). Pick one from `agy models` (run as the `agy` user in the worker), set it in `.env`, then `up -d`. Since the fix these runs fall back to `AGY_MODEL`, so the symptom is answers that are thinner than expected, not silence. |
-| An external MCP server's tools are never used | Look for `mcp server SKIPPED name=<x> … reason=…` from worker start. The server failed its health check and wasn't registered. |
+| `agent` restarts in a loop right after start; log says `mcp_servers.json invalid` | A mistake in `config/mcp_servers.json`. The agent refuses to start on purpose. Every problem is logged on its own line. Fix the file, then `restart agent`. See [external-mcp-servers.md](external-mcp-servers.md). |
+| Suddenly **every** turn ends `outcome=timeout` or `start_failed` | An external MCP server started hanging after the agent started. The startup check can't catch that. Look at `stuck=`, set `"disabled": true` on it (or fix it) and restart the agent. |
+| Nobody gets an answer, every turn ends `error=unknown_model` | `AGY_MODEL` names a model the account no longer offers. Pick one from `agy models` (run as the `agy` user in `agent`), set it in `.env`, then `up -d`. |
+| An external MCP server's tools are never used | Look for `mcp server SKIPPED name=<x> … reason=…` from agent start. The server failed its health check and wasn't registered. |
+| The bot answers an older question instead of the new one | A compaction ran inside a turn. Ours only runs between turns; `agy`'s own is the 4× backstop. See [replies.md](replies.md#long-conversations-compaction). |
+| One chat fails every turn while others work | Its conversation is broken in a way `session_pool.py` (`_BROKEN_RE`) doesn't recognise yet. Reset it (above) and add the error text there. |
 
 ## Log lines worth grepping
 
 | Line | Meaning |
 |---|---|
 | `reply enqueued` | `bot` saw a trigger and queued it |
-| `media attached … picked=N downloaded=M files=F` | images and files selected / fetched for this run; `F` = non-image documents among them (fetched or not). A file over 20 MB is picked but not downloaded |
-| `chat message sent … ids=[…]` | `mcp` actually sent to Telegram |
+| `reply start chat_id=… triggers=[…] topics=[…] messages=N session=…` | `worker` starts a turn with N new messages |
+| `joined running turn chat_id=… triggers=[…]` | `worker` handed new messages to the turn that was running |
+| `media attached … picked=N downloaded=M` | images and files selected / fetched. A file over 20 MB is picked but not downloaded |
+| `agent started chat_id=… uid=… mode=new\|resume took=Xs` | the chat's `agy` process came up |
+| `agent turn start` / `agent turn steered … at=+Xs` | the turn began / a message joined it |
+| `agent step chat_id=… completed\|failed <tool> {params} took=Xs at=+Ys` | one tool call finished |
+| `agent turn done chat_id=… outcome=… elapsed=… steered=N tools=[…] context=N session=…` | one line per turn. `context` is the conversation's size in tokens; on failure also `text=`, `stuck=` and `stderr=` |
+| `agent compacted chat_id=… from=N took=Xs` | the conversation was compacted after a reply |
+| `agent idle stop chat_id=…` | an idle process was stopped; the next turn resumes it |
+| `agent start failed … error=… detail=…` | `agy` could not be started or the conversation not opened |
+| `conversation lost, starting a new one` | the chat's conversation was missing or broken and is rebuilt from stored messages |
+| `chat message sent … topic_id=… ids=[…]` | `mcp` actually sent to Telegram |
 | `chat message edited` | an `edit_chat_message` landed |
-| `reply sent … pending=N sent=M` | run finished; N triggers answered with M actions |
-| `reply start thread_id=… pending=N trigger_tg_ids=[…] … prompt_chars=N` | a locked run is about to call `agy` |
-| `model routed thread_id=… model=… by=jev\|off\|timeout\|http_<status>\|http_error\|bad_answer p_complex=… confidence=… timeout=Ns router_ms=… jev=… jev_id=gen-dec-… context_lines=N asks=[…]` | which model this run uses and why, one per run. `by=jev` is Jev's pick; anything else fell back to `AGY_MODEL`. `asks=` is the message text Jev judged. See [model-routing.md](model-routing.md#judging-the-picks). |
-| `model router http error … status=… body=…` / `model router request failed` / `model router bad answer` | the Jev call failed; the run continues on `AGY_MODEL`. `status=401`: bad `OPENROUTER_API_KEY`. `402`: OpenRouter credits ran out. |
-| `agy start thread_id=… model=… timeout=Ns` | the `agy` subprocess is launching |
-| `agy step thread_id=… #i DONE tool:<name> {params} took=Xs at=+Ys` | one step finished (model turns log as `agent_response … tokens=N`) |
-| `agy run finished thread_id=… outcome=ok\|print_timeout\|background_timeout\|timeout\|model_error\|unknown_model\|quota\|transient\|nonzero\|no_result\|unsuccessful …` | one line per `agy` run: wall time, tools used, tokens, `conversation_id`; on failure also `stuck=` and `stderr=` |
-| `agy transient failure; retrying once` | upstream 5xx/429 with nothing sent; one retry follows |
-| `agy falling back thread_id=… reason=quota\|model_error\|unknown_model\|print_timeout\|timeout from=<complex> to=<default> budget=Ns` | The routed complex model failed before sending anything, and the run is redone once on `AGY_MODEL` (its lines carry `fallback=1`). If you see `reason=quota` on every complex run, the quota is out; `stderr=` on the line before says when it resets. `reason=model_error` comes right after an `agy step … error_message` line with no tokens before it: the complex model was failing upstream and was killed at that point. |
-| `agy failed after sending; thread left hanging` | something (usually "chờ tí") went out, then the run failed |
-| `agy called no send tool` / `agy failed; thread left silent` | run finished but the thread stayed silent |
-| `trigger already covered` | a sibling task correctly no-op'd after batching |
-| `stale triggers skipped thread_id=… tg_ids=[…] max_age=Ns` | unanswered triggers older than `TRIGGER_MAX_AGE_MINUTES` were dropped from the batch instead of being answered late ([replies.md](replies.md#stale-triggers-are-dropped)). They carry a 😴 from the run that failed on them |
+| `reply sent chat_id=… runs=N sent=M steered=K` | turn over; N things answered with M actions, K of them joined midway |
+| `transient failure; retrying once` | upstream 5xx/429 with nothing sent; one retry follows |
+| `agy failed after sending; thread left hanging` | something (usually "chờ tí") went out, then the turn failed |
+| `agy called no send tool` / `agy failed; thread left silent` | the turn ended but the thread stayed silent |
+| `trigger already handed over` | another task's turn already took this message |
+| `stale triggers skipped chat_id=… tg_ids=[…] max_age=Ns` | unanswered triggers older than `TRIGGER_MAX_AGE_MINUTES` were read but not answered ([replies.md](replies.md#stale-triggers-are-dropped)) |
+| `turn lock heartbeat failed` | `worker` lost Redis for a moment; a second turn may have been refused with `busy` |
 | `cleanup done … messages_deleted=N` | hourly retention sweep |
 | `scheduled dispatch enqueued=N skipped_late=M` | `beat`'s minute tick found due tasks |
-| `post-send count failed` / `post-send store failed` | `mcp`: something reached the chat but the database write failed. The tool still reports success, so nothing is re-sent. After `count failed` the worker may think nothing went out |
+| `post-send count failed` / `post-send store failed` | `mcp`: something reached the chat but the database write failed. The tool still reports success, so nothing is re-sent. After `count failed` the turn may look like nothing went out |
 | `memory updated chat_id=… chars=N` | `mcp`: an `update_memory` landed. `N` over 3000 means the tool asked the model to send a tighter version |
-| `mcp server ok name=… kind=remote\|local target=… tools=N took=Xs` | worker start: an external MCP server passed its check and is registered. `target=` is the host (never the full URL) or the command. |
-| `mcp server SKIPPED name=… reason=…` | worker start: a server failed its check (`no answer within Ns`, `ConnectError`, a 401…). Local servers also include the tail of their stderr. |
+| `mcp server ok name=… kind=remote\|local target=… tools=N took=Xs` | agent start: an external MCP server passed its check and is registered. `target=` is the host (never the full URL) or the command. |
+| `mcp server SKIPPED name=… reason=…` | agent start: a server failed its check (`no answer within Ns`, `ConnectError`, a 401…). Local servers also include the tail of their stderr. |
 | `mcp server disabled name=…` | the entry has `"disabled": true` |
-| `mcp servers registered: memory, … prompts=…` | worker start: what `agy` will see, and which servers' `prompt` text goes into replies |
-| `mcp_servers.json invalid path=…: <problem>` | worker start: config error, one line per problem; the worker exits 1 |
+| `mcp servers registered: … prompts=…` | agent start: what `agy` will see, and which servers' `prompt` text goes into replies |
+| `mcp_servers.json invalid path=…: <problem>` | agent start: config error, one line per problem; the agent exits 1 |
 
 httpx's own `HTTP Request: …` lines are gone since 2026-10-16 — `httpx` and
 `httpx2` are held at WARNING because Bot API URLs carry the token
@@ -127,50 +147,42 @@ while debugging, lower them locally; never on prod.
 
 ## Why didn't the bot answer?
 
-Every run ends in exactly one of `reply sent`, `agy failed after sending`,
-`agy failed; thread left silent` or `agy called no send tool`, and the
-`agy run finished` line just before it says why. In the chat, the last three show
-as a 😴 on the trigger (`REACTION_FAILED`). A 👀 that stays means the run is still
-going, or the worker died mid-run.
+Every turn ends in exactly one of `reply sent`, `agy failed after sending`,
+`agy failed; thread left silent` or `agy called no send tool` (worker), and the
+`agent turn done` line just before it says why. In the chat, the last three show as a
+😴 on the trigger. A 👀 that stays means the turn is still going, or the worker was
+killed mid-turn.
 
-| `outcome=` | Meaning |
+| `error=` / `outcome=` | Meaning |
 |---|---|
-| `print_timeout` | `agy` hit `--print-timeout` (`AGY_TIMEOUT_SECONDS`, or `AGY_TIMEOUT_SECONDS_COMPLEX` on a complex run; `limit=` says which). `stuck=` is the step still running — e.g. `tool:run_command {"CommandLine":"curl …"}`. |
-| `model_error` | Only on the complex model (it runs with `bail_on_error`). Its first output was an `error_message` step, before any tokens or tools, so the worker killed `agy` at once instead of waiting for `--print-timeout`. A fallback to `AGY_MODEL` follows. |
-| `background_timeout` | `agy` put a command in the background, ended its turn, waited for it up to the limit, then killed it. `stuck=` shows the command. |
-| `timeout` | Our backstop (timeout + 30s) fired: `agy` itself didn't stop. |
-| `unknown_model` | `agy` exited at once with `invalid model selection … not recognized as a known model`: the `--model` name is not on the account's `agy models` list (withdrawn, as Argon was around 2026-12-01, or misspelt). On the complex model the run falls back to `AGY_MODEL`; on `AGY_MODEL` itself every run fails until `.env` is fixed. |
-| `quota` | The model's account quota is spent (`Individual quota reached … Resets in …`). On the complex model the run falls back once to `AGY_MODEL`; on `AGY_MODEL` itself the thread stays silent until the reset. |
-| `transient` | Upstream 5xx/429 (Gemini `UNAVAILABLE` seen in prod). Retried once if nothing was sent. |
-| `nonzero` | `agy` crashed; see `stderr=`. |
-| `no_result` / `unsuccessful` | No `result` event, or `status != SUCCESS` / `denied_actions`. |
+| `timeout` | The turn ran out of `AGY_TIMEOUT_SECONDS` (`limit=`; joined messages extend it). It was cancelled; the conversation goes on. `stuck=` is the step still running. |
+| `session_lost` | The conversation is missing or unusable. A new one is started and the messages are answered in it, unless something had been sent already. |
+| `start_failed` | `agy` did not come up. `detail=` has the exception. |
+| `crash` | The `agy` process died mid-turn; see `stderr=`. |
+| `quota` | The account's quota for the model is spent (`Individual quota reached … Resets in …`). Every chat stays silent until the reset. |
+| `transient` | Upstream 5xx/429. Retried once if nothing was sent. |
+| `unknown_model` | `AGY_MODEL` is not on the account's `agy models` list. Every turn fails until `.env` is fixed. |
+| `auth` | The OAuth token is no longer accepted: run `agy` on the host and sign in, then restart `agent`. A newer token file replaces every chat's copy. |
+| `agent_lost` | `agent` was restarted or crashed mid-turn. |
+| `failed` | Anything else; see `agent prompt failed … detail=` or `text=`. |
 
-To see a whole run, grep its thread: `grep "thread_id=119"`. The
-`conversation_id` identifies it on the `agy` side.
+To follow a chat, grep its id in both services: `grep "chat_id=-100…"`.
 
-Things learned the hard way (agy 1.2.9):
+Things learned the hard way:
 
-- **A print timeout is reported as success**: exit 0, `status: "SUCCESS"`, empty
-  response. The only signal is `[agy] print timeout after …` on stderr. The worker
-  used to throw stderr away on exit 0, so timeouts surfaced as `agy called no send
-  tool` — or, if "chờ tí" had gone out, as `reply sent`.
-- `agy` may put a long shell command **in the background** — even when told to
-  run it in the foreground — end its turn ("started it, will report back"), wait
-  for it up to the print timeout, then kill it, still reporting SUCCESS. The
-  only trace is `terminating N background task(s) on exit` on stderr; the worker
-  turns that into `outcome=background_timeout`.
-- `duration_seconds` in `agy`'s result is not wall time; `elapsed=` is ours.
-- `--log-file` is language-server noise with no tool trace; the step trace comes
-  from `--output-format stream-json`.
-- In the worker, Celery's log formatter **drops `extra=`**. Put values in the
-  message (`logger.info("… x=%s", x)`), or they never reach the log.
+- **`agy` reports some errors as the model's text** (`⚠ agent executor error: …`) and
+  ends the turn normally, with no JSON-RPC error. The agent looks for that text.
+- `agy` may put a long shell command **in the background**. In ACP mode the turn stays
+  open until it is done, and a cancel stops it too.
+- In the worker, Celery's log formatter **drops `extra=`**. Put values in the message
+  (`logger.info("… x=%s", x)`), or they never reach the log.
 
 ### Reading logs from before the last deploy
 
 With `LOG_DRIVER=journald` (VPS), logs outlive the container:
 
 ```bash
-journalctl -t telegram_agy-worker-1 --since "2 days ago" | grep "agy run finished"
+journalctl -t telegram_agy-agent-1 --since "2 days ago" | grep "agent turn done"
 ```
 
 With the default `json-file`, `docker compose logs` only shows the current

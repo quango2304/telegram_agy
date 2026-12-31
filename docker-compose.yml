@@ -60,27 +60,51 @@ services:
       redis: {condition: service_healthy}
     # EXACTLY ONE — one long-poller per token.
 
+  # The only service that runs agy: one long-lived process per chat.
+  agent:
+    <<: *app
+    command: python -m src.entrypoints.agent
+    init: true   # reaps what agy's shell commands leave behind
+    environment:
+      # Extra MCP servers; the entrypoint checks them and registers the ones
+      # that answer. Agent only — see docs/external-mcp-servers.md.
+      AGY_MCP_SERVERS_FILE: /app/config/mcp_servers.json
+    volumes:
+      # Every chat's home directory. agy's conversations live here and nowhere
+      # else: deleting this volume makes the bot forget every chat.
+      - agy_sessions:/sessions
+      - agy_outbox:/outbox
+      - agy_media:/media-in
+      # Gitignored mcp_servers.json (+ the committed example). A directory, not
+      # the file: Docker turns a missing single-file mount into an empty dir.
+      - ./config:/app/config:ro
+      # Token file ALONE is enough; agy bootstraps the rest. The entrypoint
+      # chowns it; each chat gets its own copy to refresh.
+      - ${HOME}/.gemini/antigravity-cli/antigravity-oauth-token:/home/agy/.gemini/antigravity-cli/antigravity-oauth-token:rw
+    depends_on:
+      mcp: {condition: service_started}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-m", "3", "http://127.0.0.1:8001/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      # The entrypoint checks the external MCP servers first (npx downloads).
+      start_period: 180s
+    # EXACTLY ONE — each conversation has one process writing it.
+
   worker:
     <<: *app
     command: >
       celery -A src.infrastructure.celery_app:celery_app worker
-      -Q replies,maintenance -c 4 -l INFO
-    environment:
-      # Extra MCP servers; the entrypoint checks them and registers the ones
-      # that answer. Worker only — see docs/external-mcp-servers.md.
-      AGY_MCP_SERVERS_FILE: /app/config/mcp_servers.json
+      -Q replies,maintenance -c 8 -l INFO
     volumes:
-      - agy_outbox:/outbox
-      # Gitignored mcp_servers.json (+ the committed example). A directory, not
-      # the file: Docker turns a missing single-file mount into an empty dir.
-      - ./config:/app/config:ro
-      # Token file ALONE is enough; agy bootstraps the rest. MUST be :rw — agy
-      # rewrites it on refresh. The entrypoint chowns it to the agy user.
-      - ${HOME}/.gemini/antigravity-cli/antigravity-oauth-token:/home/agy/.gemini/antigravity-cli/antigravity-oauth-token:rw
+      - agy_media:/media-in   # attachments it downloads for the agent
     depends_on:
       db: {condition: service_healthy}
       redis: {condition: service_healthy}
-      mcp: {condition: service_started}
+      agent: {condition: service_healthy}
+    # A running turn holds one of the 8 slots, just waiting; a message that joins
+    # it needs a second one for a moment.
     # Scale freely: docker compose -f docker-compose.yml up -d --scale worker=3
 
   beat:
@@ -95,3 +119,5 @@ services:
 volumes:
   postgres_data:
   agy_outbox:
+  agy_media:
+  agy_sessions:

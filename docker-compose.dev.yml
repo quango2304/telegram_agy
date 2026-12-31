@@ -54,13 +54,13 @@ services:
       redis: {condition: service_healthy}
     # EXACTLY ONE. Two processes long-polling the same token conflict.
 
-  worker:
+  # The only service that runs agy: one long-lived process per chat.
+  agent:
     build: {context: ., dockerfile: Dockerfile.dev}
     restart: unless-stopped
+    init: true
     env_file: [.env]
-    command: >
-      uv run celery -A src.infrastructure.celery_app:celery_app worker
-      -Q replies,maintenance -c 4 -l INFO
+    command: uv run python -m src.entrypoints.agent
     environment:
       # Extra MCP servers (config/ arrives via the `.:/app` mount below).
       AGY_MCP_SERVERS_FILE: /app/config/mcp_servers.json
@@ -68,14 +68,40 @@ services:
       - .:/app
       - /app/.venv
       - /dev/null:/app/.env:ro
+      # agy's conversations: deleting this volume makes the bot forget them.
+      - agy_sessions:/sessions
       - agy_outbox:/outbox
+      - agy_media:/media-in
       # VERIFIED: the token file ALONE is enough; agy bootstraps the rest.
-      # MUST be read-write — agy rewrites this file when it refreshes.
       - ${HOME}/.gemini/antigravity-cli/antigravity-oauth-token:/home/agy/.gemini/antigravity-cli/antigravity-oauth-token:rw
+    depends_on:
+      mcp: {condition: service_started}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-m", "3", "http://127.0.0.1:8001/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 180s
+    # EXACTLY ONE — each conversation has one process writing it.
+
+  worker:
+    build: {context: ., dockerfile: Dockerfile.dev}
+    restart: unless-stopped
+    env_file: [.env]
+    command: >
+      uv run celery -A src.infrastructure.celery_app:celery_app worker
+      -Q replies,maintenance -c 8 -l INFO
+    volumes:
+      - .:/app
+      - /app/.venv
+      - /dev/null:/app/.env:ro
+      - agy_media:/media-in
     depends_on:
       db: {condition: service_healthy}
       redis: {condition: service_healthy}
-      mcp: {condition: service_started}
+      agent: {condition: service_healthy}
+    # A running turn holds one of the 8 slots, just waiting; a message that joins
+    # it needs a second one for a moment.
     # Scale freely: docker compose up --scale worker=3
 
   beat:
@@ -96,3 +122,5 @@ services:
 volumes:
   postgres_data:
   agy_outbox:
+  agy_media:
+  agy_sessions:

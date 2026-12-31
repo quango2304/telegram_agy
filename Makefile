@@ -24,8 +24,8 @@ logs:            ## Tail all logs
 ps:              ## Show services
 	$(COMPOSE) ps
 
-shell:           ## Shell into the worker container
-	$(COMPOSE) exec worker bash
+shell:           ## Shell into the agent container (where agy runs)
+	$(COMPOSE) exec agent bash
 
 gen-migration:   ## make gen-migration msg="describe_change"
 	$(COMPOSE) run --rm worker alembic revision --autogenerate -m "$(msg)"

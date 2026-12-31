@@ -5,13 +5,10 @@ Exactly one replica — two processes long-polling the same token conflict.
 
 from __future__ import annotations
 
-from collections.abc import Callable
-
 from telegram.ext import Application, MessageHandler, filters
 
 from src.application.ingest.ingest_handler import IngestHandler
 from src.delivery.telegram.handlers import TelegramMessageHandler
-from src.domain.interfaces.unit_of_work import IUnitOfWork
 from src.infrastructure.config import get_settings
 from src.infrastructure.container import Container
 from src.infrastructure.db.migrate import upgrade_to_head
@@ -33,7 +30,7 @@ def main() -> None:
         Application.builder()
         .token(settings.telegram_bot_token)
         .concurrent_updates(True)  # a slow handler must not stall the poll loop
-        .post_init(_register_handlers(ingest, container.uow))
+        .post_init(_register_handlers(ingest))
         .build()
     )
 
@@ -46,11 +43,15 @@ def main() -> None:
     )
 
 
-def _register_handlers(ingest: IngestHandler, uow_factory: Callable[[], IUnitOfWork]):
+def _register_handlers(ingest: IngestHandler):
     async def _post_init(app: Application) -> None:
         me = await app.bot.get_me()
         logger.info("authenticated", extra={"bot_id": me.id, "username": me.username})
-        handler = TelegramMessageHandler(ingest, uow_factory, me.id, me.username or "")
+        handler = TelegramMessageHandler(ingest, me.id, me.username or "")
+        topic_change = (
+            filters.StatusUpdate.FORUM_TOPIC_CREATED | filters.StatusUpdate.FORUM_TOPIC_EDITED
+        )
+        app.add_handler(MessageHandler(topic_change, handler.on_topic_change))
         app.add_handler(MessageHandler(filters.ALL & ~filters.StatusUpdate.ALL, handler.on_message))
 
     return _post_init
