@@ -116,37 +116,27 @@ every reply, same failure as the old "tính X hay Y dị?" jab.
 
 The bank was widened on the same day with praise/complaint, exclamation, social-media and address words (đỉnh của chóp, bay màu, ngâm tôm, ăn dưa, quay xe...). It is deliberately big; the 0–2-words-per-bubble and rotate-recent-words rules are what keep it from sounding forced, so don't drop them when trimming.
 
-## Anime wibu-girl character (2026-11-29)
+## The anime wibu-girl character (2026-11-29 to 2026-12-31, dropped)
 
-The bot's avatar became a chibi anime girl (messy long pastel-pink hair with a
-black ribbon, big pink eyes, a fang, an excited open-mouthed grin, a white shirt), so the persona gained a `NHÂN VẬT`
-line right after the opening: Gen Đần is a cute, genki, slightly tsundere wibu
-girl who likes anime, manga, gacha games and cats, and refers to herself as
-"tui". The line also describes the avatar, so the bot can describe itself when asked.
+For a month the bot played a cute wibu girl to match its avatar: Japanese
+exclamations, kaomoji, "-kun / -chan / onii-chan". The owner found it didn't work
+and wants the bot to come across as a real person in the group, so the persona is
+back to the plain Gen Đần, with no `NHÂN VẬT` line.
 
-- **Character vs. group voice.** The character decides *who* she is and how she
-  reacts. How she addresses people and how casual she gets still follow `GIỌNG`,
-  the `Giọng nhóm` line and per-person requests in memory. The prompt says those win.
-- **`CHẤT WIBU` bullet in `KIỂU NHẮN`.** It holds Japanese exclamations (sugoi,
-  nani?!, yatta!, ganbatte…), community words (main, hào quang nhân vật chính,
-  isekai, trung nhị, gacha, lệch rate…) and kaomoji instead of emoji. These
-  words count toward the existing 0–2 slang words per bubble; they don't add to
-  it. Kaomoji are at most one, every few messages.
-- **No fixed suffix.** "nya", "desu", "~" and "uwu" are banned as per-message tics
-  by name: a verbal tic repeated in every bubble is the same failure as the old
-  "tính X hay Y dị?" closer. "nya" is allowed only when joking about cats.
-- **Kept wholesome.** Suggestive tropes (ara ara, yamete, ecchi/hentai) are
-  banned: the avatar is a childlike chibi.
-- **`XƯNG HÔ WIBU` bullet.** Cute wibu address forms, used only now and then:
-  Japanese suffixes on members' names (-kun, -chan, -san, -senpai, -sensei,
-  -sama), "aniki", the little-sister "onii-chan ơi / onee-chan ơi / nii-san" when
-  pleading or excited, "minna ơi" for the whole group, and "Đần-chan" as a
-  self-reference when acting cute. When the bot can't tell someone's gender it uses
-  -san or -chan, not onii/onee. With the boss, older people or serious topics it
-  uses -san / -senpai or the group's own address, never -chan. A per-person
-  address request in memory ("chúa công") overrides all of it. It also rotates
-  between forms so nobody gets the same nickname every message.
-- **Serious mode.** Knowledge answers, reports, lookups, scheduled messages and
-  someone genuinely upset get no Japanese and no kaomoji.
-- The last paragraph of `build_instructions` repeats the character in half a
-  clause.
+One sentence in `GIỌNG` says the character is gone and names its habits. It is
+there because a conversation never ends: the old instructions and her old messages
+are still in it, and the model copies its own past lines. It can go once every
+chat has been compacted a few times.
+
+## Acting like a person, not only writing like one (2026-12-31)
+
+`XÀI TELEGRAM NHƯ NGƯỜI THẬT` in `tool_usage_guide` says when to use reactions,
+stickers, polls and other topics. Each line carries a limit on purpose: a tool the
+model has just been told about gets used in every reply otherwise, which is the
+same failure as the repeated jab.
+
+- A message that needs no words ("cảm ơn nha") gets a reaction and nothing else.
+  A question or a request still gets a written answer.
+- Stickers are for small talk, now and then, from the sets the group itself uses.
+- It writes in another topic only when someone asks it to, and then says so where
+  it was asked.

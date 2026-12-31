@@ -84,6 +84,11 @@ class SessionRepositoryImpl(ISessionRepository):
             .values(sent_count=ReplyRun.sent_count + by)
         )
 
+    async def mark_reacted(self, run_id: int) -> None:
+        await self._session.execute(
+            update(ReplyRun).where(ReplyRun.id == run_id).values(reacted=True)
+        )
+
     async def close_runs(self, run_ids: Sequence[int]) -> None:
         await self._session.execute(delete(ReplyRun).where(ReplyRun.id.in_(run_ids)))
 

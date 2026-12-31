@@ -88,7 +88,8 @@ Several people tagging at once end up in one turn (at most `_MAX_PENDING`, 10), 
 answer each, in the right topic. The other tasks then log `trigger already handed
 over`.
 
-A runaway guard caps a turn at **12 send/edit actions per thing to answer**.
+A runaway guard caps a turn at **12 visible actions** (messages, edits, reactions,
+stickers, polls…) **per thing to answer**.
 
 ### Long conversations: compaction
 
@@ -158,6 +159,11 @@ tg_ids=[…]`. The 😴 on it stays as the trace. The cutoff is floored at
 When a message is handed to `agy`, the bot reacts with `REACTION_ACK` (default 👀) on
 it, and **clears it once the turn is over** and its topic got an answer.
 
+`agy` can also react itself (`react_to_message`), and for a "cảm ơn nha" that is the
+whole answer. A bot has one reaction per message, so its own takes the place of the
+👀. `reply_runs.reacted` records that, otherwise clearing the 👀 at the end would
+remove it.
+
 If the run fails (an error, a timeout, or no send tool called, whether or not a
 "chờ tí" went out first), the 👀 is **replaced** by `REACTION_FAILED` (default
 😴). That reaction is the only trace that the bot saw the message at all, since a
@@ -173,8 +179,15 @@ and that must never fail a reply. Set `REACTION_ACK=` (empty) to disable.
 A 👀 that never goes away means the worker was killed mid-turn. The answer may still
 have come: the agent finishes the turn without it.
 
-A `send_chat_action(TYPING)` also fires, but Telegram expires it after ~5s, which
-is why the reaction exists for long runs.
+### "typing…"
+
+While the turn runs, the worker sends `sendChatAction(typing)` every 4s to each
+topic with an open run, because Telegram drops it after 5s or when a message from
+the bot arrives. Topics that join mid-turn are included.
+
+Telegram has a real "Thinking…" and streaming display (`sendMessageDraft`), but only
+in **private chats**; there is no equivalent in a group (Bot API 10.5, checked
+2026-12-31). We don't use it: a person doesn't show their thinking either.
 
 ## Editing — for corrections only
 

@@ -4,8 +4,9 @@ schedule tasks.
 Which chat a call belongs to comes from the ``X-Chat-Key`` HTTP header, which the
 agent service gives ``agy`` when it opens the chat's conversation. It is not a
 tool argument, so the model never sees it and can't be talked into using another
-one. Within the chat, messages only go to topics with an open run
-(``reply_runs``): somewhere a person or a schedule is waiting for an answer.
+one. Within the chat, messages go to topics with an open run (``reply_runs``),
+where someone is waiting for an answer. Any other topic takes an explicit
+``other_topic``, because the model sometimes mixes topic ids up.
 
 SDK notes (mcp 2.1.1, verified against the installed package):
 - ``FastMCP`` is now ``MCPServer`` (``from mcp.server import MCPServer``).
@@ -21,6 +22,8 @@ from __future__ import annotations
 
 import contextlib
 import os
+import random
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -32,9 +35,11 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.requests import Request
 from starlette.responses import JSONResponse
+from telegram.constants import PollLimit, ReactionEmoji
 from telegram.error import TimedOut as TelegramTimedOut
 
 from src.domain.entities.message import Message
+from src.domain.entities.reply_run import ReplyRun
 from src.domain.entities.scheduled_task import ScheduledTask
 from src.domain.interfaces.unit_of_work import IUnitOfWork
 from src.infrastructure.agy.prompt_builder import topic_label
@@ -81,30 +86,47 @@ async def _chat_id(uow: IUnitOfWork, ctx: Context) -> int:
     return session.chat_id
 
 
-async def _target(uow: IUnitOfWork, ctx: Context, topic_id: int, reply_to: int) -> Target:
-    chat_id = await _chat_id(uow, ctx)
+async def _runs(uow: IUnitOfWork, chat_id: int) -> list[ReplyRun]:
+    """What this turn is answering. Everything visible in the chat (messages,
+    edits, reactions, polls…) shares one runaway budget."""
     runs = await uow.sessions.open_runs(chat_id)
     if not runs:
-        raise ToolError("Không có tin nào đang chờ trả lời, đừng nhắn gì.")
+        raise ToolError("Không có tin nào đang chờ trả lời, đừng làm gì trong nhóm.")
     if sum(r.sent_count for r in runs) >= _MAX_MESSAGES_PER_RUN * len(runs):
-        raise ToolError("Đã gửi quá nhiều tin trong lượt này, dừng lại.")
+        raise ToolError("Đã nhắn / thao tác quá nhiều trong lượt này, dừng lại.")
+    return runs
+
+
+async def _target(
+    uow: IUnitOfWork, ctx: Context, topic_id: int, reply_to: int, *, other_topic: bool = False
+) -> Target:
+    chat_id = await _chat_id(uow, ctx)
+    runs = await _runs(uow, chat_id)
     topics = {r.topic_id for r in runs}
     if reply_to > 0:
         # The message replied to says which topic better than the model does.
         message = await uow.messages.find_in_chat(chat_id, reply_to)
         thread = await uow.threads.get_by_id(message.thread_id) if message else None
-        if thread is not None and thread.topic_id in topics:
+        if thread is not None and (thread.topic_id in topics or other_topic):
             topic_id = thread.topic_id
         elif thread is not None:
             reply_to = 0  # a message elsewhere can't be replied to from here
     if topic_id not in topics:
-        raise ToolError(
-            f"topic_id={topic_id} không có tin nào chờ trả lời. Dùng một trong: "
-            + ", ".join(str(t) for t in sorted(topics))
+        if not other_topic:
+            raise ToolError(
+                f"topic_id={topic_id} không có tin nào chờ trả lời. Dùng một trong: "
+                + ", ".join(str(t) for t in sorted(topics))
+                + ". Nếu thật sự muốn nhắn qua topic đó thì truyền other_topic=true."
+            )
+        thread = next(
+            (t for t in await uow.threads.list_for_chat(chat_id) if t.topic_id == topic_id), None
         )
+        if thread is None:
+            raise ToolError(f"Không có topic_id={topic_id}. Xem `list_topics`.")
+        return Target(runs[-1].id, thread.id, chat_id, topic_id, reply_to or None)
     here = [r for r in runs if r.topic_id == topic_id]
     run = next((r for r in here if r.trigger_tg_message_id == reply_to), here[-1])
-    if reply_to <= 0 and not any(r.sent_count for r in here):
+    if reply_to <= 0 and not any(r.sent_count > r.reacted for r in here):
         # First message there: reply to what it answers, unless told otherwise.
         reply_to = run.trigger_tg_message_id or 0
     return Target(run.id, run.thread_id, chat_id, topic_id, reply_to or None)
@@ -137,7 +159,11 @@ async def health(_request: Request) -> JSONResponse:
 
 @mcp.tool()
 async def send_chat_message(
-    ctx: Context, text: str, topic_id: int, reply_to_tg_message_id: int = 0
+    ctx: Context,
+    text: str,
+    topic_id: int,
+    reply_to_tg_message_id: int = 0,
+    other_topic: bool = False,
 ) -> str:
     """Gửi một tin nhắn vào nhóm / DM này.
 
@@ -153,13 +179,15 @@ async def send_chat_message(
         reply_to_tg_message_id: (tuỳ chọn) id tin nhắn Telegram cần reply vào —
             truyền id của tin người dùng bạn đang trả lời để tin của bạn gắn
             (reply) đúng vào tin đó. Bỏ trống nếu không cần reply ai cụ thể.
+        other_topic: để true khi CỐ Ý nhắn qua một topic khác topic đang trả lời
+            (vd được nhờ "qua topic Ebooks báo mọi người giùm").
     """
     text = text.strip()
     if not text:
         raise ToolError("Tin nhắn rỗng.")
 
     async with _uow() as uow:
-        to = await _target(uow, ctx, topic_id, reply_to_tg_message_id)
+        to = await _target(uow, ctx, topic_id, reply_to_tg_message_id, other_topic=other_topic)
 
     chunks = split_message(text, get_settings().telegram_max_chars)
     sender = _telegram()
@@ -237,6 +265,16 @@ async def _record_sent(to: Target, sent: list[tuple[int, str]], *, actions: int)
         logger.exception("post-send store failed thread_id=%s", to.thread_id)
 
 
+async def _own_message(uow: IUnitOfWork, chat_id: int, tg_message_id: int) -> tuple[int, int]:
+    """``(thread_id, run_id)`` of a message the bot itself sent."""
+    runs = await _runs(uow, chat_id)
+    row = await uow.messages.find_in_chat(chat_id, tg_message_id)
+    if row is None or not row.is_bot_self:
+        raise ToolError(f"Tin #{tg_message_id} không phải tin của bạn.")
+    thread_id = row.thread_id
+    return thread_id, next((r.id for r in runs if r.thread_id == thread_id), runs[-1].id)
+
+
 @mcp.tool()
 async def edit_chat_message(ctx: Context, tg_message_id: int, text: str) -> str:
     """Sửa lại một tin mà CHÍNH BẠN đã lỡ nhắn SAI.
@@ -258,15 +296,7 @@ async def edit_chat_message(ctx: Context, tg_message_id: int, text: str) -> str:
 
     async with _uow() as uow:
         chat_id = await _chat_id(uow, ctx)
-        runs = await uow.sessions.open_runs(chat_id)
-        # An edit loop is as spammy as a send loop; share the runaway budget.
-        if not runs or sum(r.sent_count for r in runs) >= _MAX_MESSAGES_PER_RUN * len(runs):
-            raise ToolError("Đã thao tác quá nhiều tin trong lượt này, dừng lại.")
-        row = await uow.messages.find_in_chat(chat_id, tg_message_id)
-        if row is None or not row.is_bot_self:
-            raise ToolError(f"Không sửa được tin #{tg_message_id} — không phải tin của bot.")
-        thread_id = row.thread_id
-        run_id = next((r.id for r in runs if r.thread_id == thread_id), runs[-1].id)
+        thread_id, run_id = await _own_message(uow, chat_id, tg_message_id)
 
     try:
         await _telegram().edit_text(chat_id, tg_message_id, text)
@@ -282,6 +312,245 @@ async def edit_chat_message(ctx: Context, tg_message_id: int, text: str) -> str:
             await uow.commit()
         logger.info("chat message edited thread_id=%s tg_message_id=%s", thread_id, tg_message_id)
     return "Đã sửa tin."
+
+
+@mcp.tool()
+async def delete_chat_message(ctx: Context, tg_message_id: int) -> str:
+    """Xoá (thu hồi) một tin CHÍNH BẠN đã nhắn: lỡ gửi nhầm chỗ, gửi trùng, hoặc
+    người ta nhờ gỡ. Sai chữ, sai số thì dùng `edit_chat_message`.
+
+    Args:
+        tg_message_id: id tin của bạn cần xoá.
+    """
+    async with _uow() as uow:
+        chat_id = await _chat_id(uow, ctx)
+        thread_id, run_id = await _own_message(uow, chat_id, tg_message_id)
+    try:
+        await _telegram().delete_message(chat_id, tg_message_id)
+    except Exception as exc:  # noqa: BLE001
+        raise ToolError(f"Xoá tin lỗi: {exc}") from exc
+    with contextlib.suppress(Exception):
+        async with _uow() as uow:
+            await uow.messages.update_text(thread_id, tg_message_id, "[tin đã xoá]")
+            await uow.sessions.bump_sent_count(run_id, 1)
+            await uow.commit()
+        logger.info("chat message deleted thread_id=%s tg_message_id=%s", thread_id, tg_message_id)
+    return "Đã xoá tin."
+
+
+# What Telegram lets a bot react with, keyed without the variation selector:
+# models write ❤️ where Telegram wants ❤.
+_REACTIONS = {e.value.replace("\ufe0f", ""): e.value for e in ReactionEmoji}
+
+
+@mcp.tool()
+async def react_to_message(ctx: Context, tg_message_id: int, emoji: str) -> str:
+    """Thả cảm xúc (reaction) lên tin của người khác, như người thật hay làm.
+
+    Tin chỉ cần thả tim / haha là đủ (cảm ơn, ok, khoe chuyện vui, câu đùa) thì
+    thả thôi, khỏi nhắn thêm chữ. Mỗi tin chỉ giữ một reaction của bạn, thả cái
+    mới là thay cái cũ.
+
+    Args:
+        tg_message_id: id tin cần thả.
+        emoji: một emoji, vd 👍 ❤ 🔥 🥰 😁 🤣 😱 😢 😭 🎉 🙏 👌 🤔 🤯 🫡 💯 🤝. Để
+            trống để gỡ reaction của bạn.
+    """
+    wanted = emoji.strip().replace("\ufe0f", "")
+    if wanted and wanted not in _REACTIONS:
+        raise ToolError("Telegram không cho thả emoji này. Dùng một trong: " + " ".join(_REACTIONS))
+    async with _uow() as uow:
+        chat_id = await _chat_id(uow, ctx)
+        runs = await _runs(uow, chat_id)
+        row = await uow.messages.find_in_chat(chat_id, tg_message_id)
+        if row is None or row.is_bot_self:
+            raise ToolError(f"Không thấy tin #{tg_message_id} của ai trong nhóm.")
+        trigger = next((r.id for r in runs if r.trigger_tg_message_id == tg_message_id), None)
+        run_id = trigger or next((r.id for r in runs if r.thread_id == row.thread_id), runs[-1].id)
+    try:
+        await _telegram().react(chat_id, tg_message_id, _REACTIONS.get(wanted))
+    except Exception as exc:  # noqa: BLE001
+        raise ToolError(f"Thả reaction lỗi (nhóm có thể chặn emoji này): {exc}") from exc
+    with contextlib.suppress(Exception):
+        async with _uow() as uow:
+            await uow.sessions.bump_sent_count(run_id, 1)
+            if trigger is not None and wanted:
+                await uow.sessions.mark_reacted(trigger)
+            await uow.commit()
+        logger.info("reacted chat_id=%s tg_message_id=%s emoji=%s", chat_id, tg_message_id, wanted)
+    return "Đã thả." if wanted else "Đã gỡ."
+
+
+@mcp.tool()
+async def list_topics(ctx: Context) -> str:
+    """Liệt kê các topic của nhóm (số `topic_id` và tên), kể cả topic đang im."""
+    async with _uow() as uow:
+        labels = await _topic_labels(uow, await _chat_id(uow, ctx))
+    return "\n".join(sorted(labels.values()))
+
+
+# What the parser stores for a sticker: `[sticker: 😂 — bộ "Name"]`.
+_STICKER_RE = re.compile(r'\[sticker: (\S+) — bộ "([^"]+)"\]')
+_sticker_sets: dict[str, list[tuple[str, str]]] = {}
+
+
+async def _stickers(chat_id: int) -> tuple[dict[str, list[tuple[str, str]]], dict[str, list[str]]]:
+    """``(sets, used)``: the sets this chat can get stickers from, the ones people
+    here send most first, then the configured ones; and the emoji people here pick
+    from each. A set that can't be loaded is left out."""
+    async with _uow() as uow:
+        labels = await uow.messages.sticker_labels(chat_id)
+    totals: dict[str, int] = {}
+    used: dict[str, list[str]] = {}
+    for label, count in labels:
+        if m := _STICKER_RE.search(label):
+            emoji, name = m.groups()
+            totals[name] = totals.get(name, 0) + count
+            used.setdefault(name, []).append(emoji)
+    found = {}
+    for name in [*sorted(totals, key=lambda n: -totals[n]), *get_settings().sticker_sets]:
+        if name in found:
+            continue
+        if name not in _sticker_sets:
+            try:
+                _sticker_sets[name] = await _telegram().sticker_set(name)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("sticker set not loaded name=%s err=%s", name, exc)
+                continue
+        found[name] = _sticker_sets[name]
+    return found, used
+
+
+@mcp.tool()
+async def list_stickers(ctx: Context) -> str:
+    """Các bộ sticker bạn gửi được và emoji có trong từng bộ. Bộ nào người trong
+    nhóm hay dùng thì đứng đầu, kèm mấy emoji họ hay gửi: ưu tiên mấy cái đó."""
+    async with _uow() as uow:
+        chat_id = await _chat_id(uow, ctx)
+    sets, used = await _stickers(chat_id)
+    if not sets:
+        return "Chưa có bộ sticker nào. Ai gửi sticker trong nhóm thì bạn dùng được bộ đó."
+    lines = []
+    for name, items in sets.items():
+        mark = f" (nhóm hay gửi: {' '.join(used[name][:8])})" if name in used else ""
+        lines.append(f"{name}{mark}: {' '.join(dict.fromkeys(e for e, _ in items))}")
+    return "\n".join(lines)
+
+
+@mcp.tool()
+async def send_chat_sticker(
+    ctx: Context,
+    emoji: str,
+    topic_id: int,
+    set_name: str = "",
+    reply_to_tg_message_id: int = 0,
+    other_topic: bool = False,
+) -> str:
+    """Gửi một sticker, chọn theo emoji cảm xúc của nó.
+
+    Args:
+        emoji: cảm xúc muốn gửi, vd 😂 😭 ❤ 😡 👋. Xem `list_stickers` để biết có gì.
+        topic_id: như `send_chat_message`.
+        set_name: (tuỳ chọn) tên bộ; bỏ trống thì lấy bộ nào có emoji đó.
+        reply_to_tg_message_id: (tuỳ chọn) id tin cần reply vào.
+        other_topic: như `send_chat_message`.
+    """
+    async with _uow() as uow:
+        to = await _target(uow, ctx, topic_id, reply_to_tg_message_id, other_topic=other_topic)
+    wanted = emoji.strip().replace("\ufe0f", "")
+    sets, _ = await _stickers(to.chat_id)
+    options = [
+        (name, item)
+        for name, items in sets.items()
+        if not set_name or name == set_name
+        for e, item in items
+        if e.replace("\ufe0f", "") == wanted
+    ]
+    if not options:
+        raise ToolError("Không có sticker nào như vậy. Gọi `list_stickers` xem có gì.")
+    # The sets people here use come first.
+    name = options[0][0]
+    file_id = random.choice([item for n, item in options if n == name])
+    try:
+        sent_id = await _telegram().send_sticker(to.chat_id, file_id, to.topic_id, to.reply_to)
+    except TelegramTimedOut:
+        await _record_sent(to, [], actions=1)
+        return "Đã gửi sticker."
+    except Exception as exc:  # noqa: BLE001
+        raise ToolError(f"Gửi sticker lỗi: {exc}") from exc
+    await _record_sent(to, [(sent_id, f'[sticker: {wanted} — bộ "{name}"]')], actions=1)
+    with contextlib.suppress(Exception):
+        logger.info("sticker sent thread_id=%s set=%s emoji=%s", to.thread_id, name, wanted)
+    return f"Đã gửi sticker. tg_message_id: {sent_id}"
+
+
+@mcp.tool()
+async def send_chat_poll(
+    ctx: Context,
+    question: str,
+    options: list[str],
+    topic_id: int,
+    multiple: bool = False,
+    anonymous: bool = False,
+    other_topic: bool = False,
+) -> str:
+    """Tạo một bình chọn (poll): chốt giờ, chốt quán, hỏi ý cả nhóm.
+
+    Args:
+        question: câu hỏi, tối đa 300 ký tự.
+        options: 2 tới 12 lựa chọn, mỗi cái tối đa 100 ký tự.
+        topic_id: như `send_chat_message`.
+        multiple: cho chọn nhiều đáp án.
+        anonymous: giấu tên người chọn.
+        other_topic: như `send_chat_message`.
+    """
+    question = question.strip()
+    choices = [o.strip() for o in options if o.strip()]
+    if not question or len(question) > PollLimit.MAX_QUESTION_LENGTH:
+        raise ToolError("Câu hỏi phải có từ 1 tới 300 ký tự.")
+    if not 2 <= len(choices) <= PollLimit.MAX_OPTION_NUMBER:
+        raise ToolError("Cần 2 tới 12 lựa chọn.")
+    if any(len(c) > PollLimit.MAX_OPTION_LENGTH for c in choices):
+        raise ToolError("Mỗi lựa chọn tối đa 100 ký tự.")
+    async with _uow() as uow:
+        to = await _target(uow, ctx, topic_id, 0, other_topic=other_topic)
+    try:
+        sent_id = await _telegram().send_poll(
+            to.chat_id, question, choices, to.topic_id, anonymous=anonymous, multiple=multiple
+        )
+    except TelegramTimedOut:
+        await _record_sent(to, [], actions=1)
+        return "Đã tạo bình chọn."
+    except Exception as exc:  # noqa: BLE001
+        raise ToolError(f"Tạo bình chọn lỗi: {exc}") from exc
+    label = f"[bình chọn: {question} — {' / '.join(choices)}]"
+    await _record_sent(to, [(sent_id, label)], actions=1)
+    with contextlib.suppress(Exception):
+        logger.info("poll sent thread_id=%s options=%s", to.thread_id, len(choices))
+    return f"Đã tạo bình chọn. tg_message_id: {sent_id} (cần số này để chốt)"
+
+
+@mcp.tool()
+async def close_chat_poll(ctx: Context, tg_message_id: int) -> str:
+    """Chốt (đóng) một bình chọn BẠN đã tạo và lấy kết quả. Đóng rồi không ai bầu
+    được nữa, và đây là cách duy nhất để xem số phiếu, nên chỉ gọi khi người ta
+    muốn chốt.
+
+    Args:
+        tg_message_id: id tin bình chọn, số `send_chat_poll` trả về.
+    """
+    async with _uow() as uow:
+        chat_id = await _chat_id(uow, ctx)
+        _, run_id = await _own_message(uow, chat_id, tg_message_id)
+    try:
+        votes = await _telegram().stop_poll(chat_id, tg_message_id)
+    except Exception as exc:  # noqa: BLE001
+        raise ToolError(f"Chốt bình chọn lỗi: {exc}") from exc
+    with contextlib.suppress(Exception):
+        async with _uow() as uow:
+            await uow.sessions.bump_sent_count(run_id, 1)
+            await uow.commit()
+    return "Đã chốt. Kết quả: " + "; ".join(f"{text}: {n} phiếu" for text, n in votes)
 
 
 @mcp.tool()
@@ -349,8 +618,12 @@ async def send_chat_file(
     topic_id: int,
     caption: str = "",
     reply_to_tg_message_id: int = 0,
+    as_document: bool = False,
+    other_topic: bool = False,
 ) -> str:
-    """Gửi một FILE vào nhóm / DM này.
+    """Gửi một FILE, ẢNH, GIF hay VIDEO vào nhóm / DM này.
+
+    Ảnh (jpg, png, webp), gif và mp4 hiện thẳng trong chat; loại khác gửi dạng file.
 
     Trước đó hãy tải/ghi file cần gửi vào thư mục gửi file ghi trong hướng dẫn
     (ví dụ tải từ Google Drive bằng `composio` rồi lưu vào đó). Chỉ nhận đường
@@ -362,17 +635,24 @@ async def send_chat_file(
         caption: (tuỳ chọn) chú thích gửi kèm file.
         reply_to_tg_message_id: (tuỳ chọn) id tin nhắn Telegram cần reply vào —
             truyền id tin của người đã nhờ gửi file. Bỏ trống nếu không cần.
+        as_document: true để gửi ảnh / video dạng file gốc, không bị nén.
+        other_topic: như `send_chat_message`.
     """
     settings = get_settings()
     async with _uow() as uow:
         session = await uow.sessions.get_or_create(await _chat_id(uow, ctx))
         outbox = settings.chat_outbox(settings.chat_uid(session.id))
-        to = await _target(uow, ctx, topic_id, reply_to_tg_message_id)
+        to = await _target(uow, ctx, topic_id, reply_to_tg_message_id, other_topic=other_topic)
     path = _resolve_outbox_file(file_path, outbox)
 
     try:
         sent_id: int | None = await _telegram().send_file(
-            to.chat_id, path, caption.strip(), to.topic_id, to.reply_to
+            to.chat_id,
+            path,
+            caption.strip(),
+            to.topic_id,
+            to.reply_to,
+            as_document=as_document,
         )
     except TelegramTimedOut:
         # The upload almost always completed; Telegram just didn't ACK in time.

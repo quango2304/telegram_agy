@@ -65,6 +65,7 @@ UowFactory = Callable[[], IUnitOfWork]
 # Newest N new triggers one hand-over asks agy to answer.
 _MAX_PENDING = 10
 _RETRY_SECONDS = 3
+_TYPING_SECONDS = 4
 _TURN_LOCK_TTL = 60
 _HEARTBEAT_SECONDS = 15
 # Covers downloading MEDIA_MAX_PER_RUN attachments.
@@ -317,11 +318,6 @@ class _Reply:
             await uow.commit()
 
     async def _acknowledge(self, origin: Origin, handover: Handover) -> None:
-        topics = {p.topic_id for p in handover.pending}
-        if origin.job is not None:
-            topics.add(origin.job.topic_id)
-        for topic_id in topics:
-            await self._sender.send_typing(origin.chat_id, topic_id)
         if self._s.reaction_ack:
             for p in handover.pending:
                 await self._sender.set_reaction(
@@ -402,11 +398,27 @@ class _Reply:
         if handover is None:
             return True
         handed_over()
+        typing = asyncio.create_task(self._keep_typing(origin.chat_id))
         try:
             return await self._run(origin, handover)
         except Exception:
             await self._undo(handover)  # don't lose the messages with the task
             raise
+        finally:
+            typing.cancel()
+
+    async def _keep_typing(self, chat_id: int) -> None:
+        """ "typing…" in every topic waiting for an answer, for as long as the turn
+        runs. Telegram drops it after 5s, or when a message arrives."""
+        while True:
+            try:
+                async with self._uow() as uow:
+                    topics = {r.topic_id for r in await uow.sessions.open_runs(chat_id)}
+                for topic_id in topics:
+                    await self._sender.send_typing(chat_id, topic_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("typing failed chat_id=%s err=%s", chat_id, exc)
+            await asyncio.sleep(_TYPING_SECONDS)
 
     async def _run(self, origin: Origin, handover: Handover) -> bool:
         await self._acknowledge(origin, handover)
@@ -509,6 +521,7 @@ class _Reply:
             else:
                 rows = await uow.sessions.runs_by_id(handover.run_ids + result.steered_run_ids)
             runs = [(r.id, r.topic_id, r.trigger_tg_message_id, r.sent_count) for r in rows]
+            reacted = {r.id for r in rows if r.reacted}
         sent = sum(count for *_, count in runs)
         answered = {topic_id for _, topic_id, _, count in runs if count > 0}
 
@@ -528,9 +541,11 @@ class _Reply:
         # On success the reply is the acknowledgement, so the 👀 goes. On a
         # failure the reaction is the only trace that the bot saw the message (a
         # failed turn stays silent), and a 👀 alone reads as "still working".
-        for _, topic_id, tg_id, _ in runs:
+        for run_id, topic_id, tg_id, _ in runs:
             if tg_id is None or not self._s.reaction_ack:
                 continue
+            if result.ok and run_id in reacted:
+                continue  # agy's own reaction took the place of the 👀
             if result.ok and topic_id in answered:
                 await self._sender.set_reaction(origin.chat_id, tg_id, None)
             elif self._s.reaction_failed:

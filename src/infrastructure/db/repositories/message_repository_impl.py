@@ -128,6 +128,17 @@ class MessageRepositoryImpl(IMessageRepository):
             )
         ).scalar_one_or_none()
 
+    async def sticker_labels(self, chat_id: int) -> list[tuple[str, int]]:
+        count = func.count()
+        rows = await self._session.execute(
+            select(Message.text, count)
+            .join(ChatThread, ChatThread.id == Message.thread_id)
+            .where(ChatThread.chat_id == chat_id, Message.media_kind == "sticker")
+            .group_by(Message.text)
+            .order_by(count.desc(), Message.text)
+        )
+        return [(text, n) for text, n in rows.all()]
+
     async def find_in_chat(self, chat_id: int, tg_message_id: int) -> Message | None:
         # Telegram message ids are unique per chat, not per topic.
         return (

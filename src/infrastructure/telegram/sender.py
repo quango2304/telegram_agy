@@ -7,13 +7,37 @@ keep the instance for the life of the task's event loop.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from telegram import Bot, ReplyParameters
-from telegram.constants import ChatAction
+from telegram.constants import ChatAction, FileSizeLimit
+from telegram.error import BadRequest
 
 from src.shared.logger import get_logger
 
 logger = get_logger(__name__)
+
+_KIND_BY_SUFFIX = {
+    ".jpg": "photo",
+    ".jpeg": "photo",
+    ".png": "photo",
+    ".webp": "photo",
+    ".gif": "animation",
+    ".mp4": "video",
+}
+
+
+def _media_kind(path: Path) -> str:
+    kind = _KIND_BY_SUFFIX.get(path.suffix.lower(), "document")
+    if kind == "photo" and path.stat().st_size > FileSizeLimit.PHOTOSIZE_UPLOAD:
+        return "document"
+    return kind
+
+
+def _reply_params(message_id: int | None) -> ReplyParameters | None:
+    if message_id is None:
+        return None
+    return ReplyParameters(message_id=message_id, allow_sending_without_reply=True)
 
 
 class TelegramSender:
@@ -46,9 +70,7 @@ class TelegramSender:
         or already deleted — none of that should fail a reply."""
         await self._ensure()
         try:
-            await self._bot.set_message_reaction(
-                chat_id=chat_id, message_id=message_id, reaction=(emoji or None)
-            )
+            await self.react(chat_id, message_id, emoji)
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "set_message_reaction failed chat_id=%s message_id=%s err=%s",
@@ -56,6 +78,61 @@ class TelegramSender:
                 message_id,
                 exc,
             )
+
+    async def react(self, chat_id: int, message_id: int, emoji: str | None) -> None:
+        await self._ensure()
+        await self._bot.set_message_reaction(
+            chat_id=chat_id, message_id=message_id, reaction=(emoji or None)
+        )
+
+    async def delete_message(self, chat_id: int, message_id: int) -> None:
+        await self._ensure()
+        await self._bot.delete_message(chat_id=chat_id, message_id=message_id)
+
+    async def sticker_set(self, name: str) -> list[tuple[str, str]]:
+        """``(emoji, file_id)`` of every sticker in a public set."""
+        await self._ensure()
+        found = await self._bot.get_sticker_set(name)
+        return [(s.emoji or "", s.file_id) for s in found.stickers]
+
+    async def send_sticker(
+        self, chat_id: int, file_id: str, topic_id: int, reply_to_message_id: int | None
+    ) -> int:
+        await self._ensure()
+        msg = await self._bot.send_sticker(
+            chat_id=chat_id,
+            sticker=file_id,
+            message_thread_id=topic_id or None,
+            reply_parameters=_reply_params(reply_to_message_id),
+        )
+        return msg.message_id
+
+    async def send_poll(
+        self,
+        chat_id: int,
+        question: str,
+        options: list[str],
+        topic_id: int,
+        *,
+        anonymous: bool,
+        multiple: bool,
+    ) -> int:
+        await self._ensure()
+        msg = await self._bot.send_poll(
+            chat_id=chat_id,
+            question=question,
+            options=options,
+            is_anonymous=anonymous,
+            allows_multiple_answers=multiple,
+            message_thread_id=topic_id or None,
+        )
+        return msg.message_id
+
+    async def stop_poll(self, chat_id: int, message_id: int) -> list[tuple[str, int]]:
+        """Close one of our polls; ``(option, votes)``."""
+        await self._ensure()
+        poll = await self._bot.stop_poll(chat_id=chat_id, message_id=message_id)
+        return [(o.text, o.voter_count) for o in poll.options]
 
     async def edit_text(self, chat_id: int, message_id: int, text: str) -> None:
         await self._ensure()
@@ -88,16 +165,11 @@ class TelegramSender:
         self, chat_id: int, text: str, topic_id: int, reply_to_message_id: int | None
     ) -> int:
         await self._ensure()
-        reply_params = (
-            ReplyParameters(message_id=reply_to_message_id, allow_sending_without_reply=True)
-            if reply_to_message_id is not None
-            else None
-        )
         msg = await self._bot.send_message(
             chat_id=chat_id,
             text=text,
             message_thread_id=topic_id or None,
-            reply_parameters=reply_params,
+            reply_parameters=_reply_params(reply_to_message_id),
         )
         return msg.message_id
 
@@ -108,25 +180,32 @@ class TelegramSender:
         caption: str | None,
         topic_id: int,
         reply_to_message_id: int | None,
+        *,
+        as_document: bool = False,
     ) -> int:
+        """Pictures, GIFs and videos show in the chat like a person's would;
+        anything else, or ``as_document``, goes as a file with its name."""
         await self._ensure()
-        reply_params = (
-            ReplyParameters(message_id=reply_to_message_id, allow_sending_without_reply=True)
-            if reply_to_message_id is not None
-            else None
-        )
+        common: dict[str, Any] = {
+            "chat_id": chat_id,
+            "caption": caption or None,
+            "message_thread_id": topic_id or None,
+            "reply_parameters": _reply_params(reply_to_message_id),
+            # Uploads over a slow container link routinely blow the 20s
+            # default and make callers retry a file Telegram already got.
+            "write_timeout": 120,
+            "read_timeout": 120,
+            "connect_timeout": 30,
+        }
+        kind = "document" if as_document else _media_kind(path)
+        if kind != "document":
+            send = getattr(self._bot, f"send_{kind}")
+            try:
+                with path.open("rb") as fh:
+                    return (await send(**{kind: fh}, **common)).message_id
+            except BadRequest as exc:
+                # Refused, so nothing was posted: odd proportions, not really a jpg…
+                logger.info("not sendable as %s, sending as a file err=%s", kind, exc)
         with path.open("rb") as fh:
-            msg = await self._bot.send_document(
-                chat_id=chat_id,
-                document=fh,
-                filename=path.name,
-                caption=(caption or None),
-                message_thread_id=topic_id or None,
-                reply_parameters=reply_params,
-                # Uploads over a slow container link routinely blow the 20s
-                # default and make callers retry a file Telegram already got.
-                write_timeout=120,
-                read_timeout=120,
-                connect_timeout=30,
-            )
+            msg = await self._bot.send_document(document=fh, filename=path.name, **common)
         return msg.message_id

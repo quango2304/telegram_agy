@@ -106,6 +106,10 @@ class Settings:
     # files it wants sent, one subdirectory per chat (see chat_outbox).
     outbox_dir: str = "/outbox"
 
+    # Public sticker sets the bot can use in any chat, besides the ones people
+    # there send themselves.
+    sticker_sets: tuple[str, ...] = ()
+
     log_level: str = "INFO"
     log_format: str = "plain"  # plain | json
 
@@ -187,6 +191,9 @@ def get_settings() -> Settings:
         reaction_ack=_str("REACTION_ACK", "👀"),
         reaction_failed=_str("REACTION_FAILED", "😴"),
         trigger_max_age_seconds=_int("TRIGGER_MAX_AGE_MINUTES", 30) * 60,
+        sticker_sets=tuple(
+            n for n in _str("STICKER_SETS", "UtyaDuck,HotCherry").replace(",", " ").split() if n
+        ),
         log_level=_str("LOG_LEVEL", "INFO"),
         log_format=_str("LOG_FORMAT", "plain"),
     )
